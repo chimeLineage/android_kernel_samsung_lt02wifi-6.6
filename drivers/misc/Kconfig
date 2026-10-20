@@ -176,6 +176,16 @@ config SGI_XP
 	  this feature will allow for direct communication between SSIs
 	  based on a network adapter and DMA messaging.
 
+config LT02_BOOTGUARD
+	bool "SM-T210 (lt02wifi) boot guard"
+	depends on I2C=y && ARCH_MMP
+	help
+	  Arms the recovery flag of the 88PM800 PMIC (register 0xEF bit 0)
+	  that the SM-T210 bootloader reads, so a boot that does not finish
+	  (a panic, a watchdog reset, a long press of the power key) boots
+	  the recovery partition. Userspace disarms it through
+	  /sys/module/lt02_bootguard/parameters/armed once the boot is good.
+
 config SMPRO_ERRMON
 	tristate "Ampere Computing SMPro error monitor driver"
 	depends on MFD_SMPRO || COMPILE_TEST
