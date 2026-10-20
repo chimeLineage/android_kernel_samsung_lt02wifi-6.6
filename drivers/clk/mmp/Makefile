@@ -10,5 +10,7 @@ obj-$(CONFIG_RESET_CONTROLLER) += reset.o
 obj-$(CONFIG_MACH_MMP_DT) += clk-of-pxa168.o clk-of-pxa910.o
 obj-$(CONFIG_COMMON_CLK_MMP2) += clk-of-mmp2.o clk-pll.o pwr-island.o
 obj-$(CONFIG_COMMON_CLK_MMP2_AUDIO) += clk-audio.o
+obj-$(CONFIG_COMMON_CLK_PXA988) += clk-of-pxa988.o
+CFLAGS_clk-of-pxa988.o += -Werror
 
 obj-y += clk-of-pxa1928.o

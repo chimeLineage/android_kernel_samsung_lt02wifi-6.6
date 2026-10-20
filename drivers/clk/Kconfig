@@ -436,6 +436,11 @@ config COMMON_CLK_MMP2_AUDIO
         help
           This driver supports clocks for Audio subsystem on MMP2 SoC.
 
+config COMMON_CLK_PXA988
+	def_bool COMMON_CLK && MACH_PXA988_DT
+	help
+	  Support for Marvell PXA988 and PXA986 SoC clocks
+
 config COMMON_CLK_BD718XX
 	tristate "Clock driver for 32K clk gates on ROHM PMICs"
 	depends on MFD_ROHM_BD718XX || MFD_ROHM_BD71828
