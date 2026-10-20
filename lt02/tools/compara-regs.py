@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Lines up the registers stage D4 dumps on 6.6 (its kernel log, the
+"""Lines up the registers stages D4 and later dump on 6.6 (their kernel log, the
 last_kmsg TWRP reads) with the ones lt02/tools/regs-twrp.sh read on the vendor
 3.4 kernel, and prints one line per register: name, address, the 3.4 value,
 the 6.6 value and, when they differ, the bits that changed (3.4 XOR 6.6).
@@ -15,14 +15,15 @@ import re
 import sys
 
 REG34 = re.compile(r'reg (\S+) (0x[0-9a-f]{8}) (0x[0-9a-f]{8})')
-REG66 = re.compile(r'lt02-d4: reg (\S+) (0x[0-9a-f]{8})(?: (0x[0-9a-f]{8})| (mmap2 failed))$')
+REG66 = re.compile(r'lt02-d\d+: reg (\S+) (0x[0-9a-f]{8})(?: (0x[0-9a-f]{8})| (mmap2 failed))$')
+DUMP66 = re.compile(r'lt02-d\d+: reg ')
 
 
-def le(caminho, padrao, prefixo):
+def le(caminho, padrao, linha_do_dump):
     regs, erros = {}, []
     for n, linha in enumerate(open(caminho, errors='replace'), 1):
         linha = linha.rstrip('\n')
-        if prefixo not in linha:
+        if not linha_do_dump(linha):
             continue
         m = padrao.search(linha)
         if not m:
@@ -43,13 +44,13 @@ def main(argv):
     so_diff = len(args) != len(argv)
     if len(args) != 2:
         sys.exit(__doc__)
-    r34, e34 = le(args[0], REG34, 'reg ')
-    r66, e66 = le(args[1], REG66, 'lt02-d4: reg ')
+    r34, e34 = le(args[0], REG34, lambda linha: linha.startswith('reg '))
+    r66, e66 = le(args[1], REG66, DUMP66.search)
     erros = e34 + e66
     if not r34:
         erros.append(f'{args[0]}: no registers')
     if not r66:
-        erros.append(f'{args[1]}: no lt02-d4 registers')
+        erros.append(f'{args[1]}: no lt02-dN registers')
     for nome in r34:
         if nome not in r66:
             erros.append(f'{nome}: only on 3.4')

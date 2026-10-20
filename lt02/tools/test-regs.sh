@@ -4,7 +4,8 @@
 # side (lt02/tools/regs-twrp.sh --list) give the same names and addresses; the
 # shell side refuses an entry out of format; lt02/tools/compara-regs.py finds
 # a changed value with the right bits, and fails on a register missing from one
-# side, on a 6.6 line that could not map, and on a line out of format.
+# side, on a 6.6 line that could not map, and on a line out of format, for
+# the dump of any stage (lt02-d4:, lt02-d5:, ...).
 # usage: lt02/tools/test-regs.sh
 set -u
 K=$(cd "$(dirname "$0")/../.." && pwd)
@@ -52,12 +53,12 @@ bash "$K/lt02/tools/regs-twrp.sh" --list "$T/torto.h" > /dev/null 2> "$T/err" \
 
 # compara-regs.py on a fake 3.4 dump and a fake last_kmsg built from the list
 awk '{printf "reg %s %s 0x%08x\n", $1, $2, NR}' "$T/sh.txt" > "$T/34.txt"
-awk '{printf "[%5d.000000] lt02-d4: reg %s %s 0x%08x\n", NR, $1, $2, NR}' "$T/sh.txt" > "$T/66.txt"
+awk '{printf "[%5d.000000] lt02-d%d: reg %s %s 0x%08x\n", NR, 4 + NR % 2, $1, $2, NR}' "$T/sh.txt" > "$T/66.txt"
 CMP="python3 -I $K/lt02/tools/compara-regs.py"
 $CMP "$T/34.txt" "$T/66.txt" > "$T/out" 2>&1 && grep -q '^0 of ' "$T/out" \
     && ok "iguais: 0 diferem, exit 0" || falha "iguais: $(tail -3 "$T/out")"
 
-sed 's/lt02-d4: reg L2C_AUX_CTRL \(0x[0-9a-f]*\) 0x[0-9a-f]*/lt02-d4: reg L2C_AUX_CTRL \1 0x36850000/' "$T/66.txt" > "$T/66b.txt"
+sed 's/\(lt02-d[45]\): reg L2C_AUX_CTRL \(0x[0-9a-f]*\) 0x[0-9a-f]*/\1: reg L2C_AUX_CTRL \2 0x36850000/' "$T/66.txt" > "$T/66b.txt"
 sed 's/^reg L2C_AUX_CTRL \(0x[0-9a-f]*\) 0x[0-9a-f]*/reg L2C_AUX_CTRL \1 0x32c50000/' "$T/34.txt" > "$T/34b.txt"
 $CMP "$T/34b.txt" "$T/66b.txt" --diff > "$T/out" 2>&1
 if [ $? = 0 ] && grep -q '^L2C_AUX_CTRL .* 0x32c50000 0x36850000 0x04400000$' "$T/out" \
@@ -71,11 +72,11 @@ grep -v 'DMCU_SMR+004' "$T/66.txt" > "$T/66c.txt"
 $CMP "$T/34.txt" "$T/66c.txt" > "$T/out" 2>&1 && falha "registrador faltando passou" \
     || { grep -q 'DMCU_SMR+004: only on 3.4' "$T/out" && ok "registrador faltando no 6.6: exit 1" || falha "faltando: $(tail -2 "$T/out")"; }
 
-sed 's/lt02-d4: reg SCU_CTRL \(0x[0-9a-f]*\) .*/lt02-d4: reg SCU_CTRL \1 mmap2 failed/' "$T/66.txt" > "$T/66d.txt"
+sed 's/\(lt02-d[45]\): reg SCU_CTRL \(0x[0-9a-f]*\) .*/\1: reg SCU_CTRL \2 mmap2 failed/' "$T/66.txt" > "$T/66d.txt"
 $CMP "$T/34.txt" "$T/66d.txt" > "$T/out" 2>&1 && falha "mmap2 failed passou" \
     || { grep -q 'SCU_CTRL at 0xd1dfe000: mmap2 failed' "$T/out" && ok "mmap2 failed no 6.6: exit 1" || falha "mmap2: $(tail -2 "$T/out")"; }
 
-sed 's/lt02-d4: reg MPMU_APCR \(0x[0-9a-f]*\) 0x/lt02-d4: reg MPMU_APCR \1 /' "$T/66.txt" > "$T/66e.txt"
+sed 's/\(lt02-d[45]\): reg MPMU_APCR \(0x[0-9a-f]*\) 0x/\1: reg MPMU_APCR \2 /' "$T/66.txt" > "$T/66e.txt"
 $CMP "$T/34.txt" "$T/66e.txt" > "$T/out" 2>&1 && falha "linha torta passou" \
     || { grep -q 'out of format' "$T/out" && ok "linha fora do formato: exit 1" || falha "torta: $(tail -2 "$T/out")"; }
 
