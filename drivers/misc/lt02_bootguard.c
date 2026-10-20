@@ -21,6 +21,7 @@
  * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
  */
 
+#include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
@@ -30,6 +31,8 @@
 #include <linux/reboot.h>
 #include <linux/string.h>
 
+#define PM800_POWER_PAGE	0x31	/* the power page, next to the base page */
+#define PM800_BUCK1_VL0		0x3c	/* four BUCK1 levels, vendor dvfs-pxa988.c:236 */
 #define PM800_RECOVERY_REG	0xef
 #define PM800_RECOVERY		BIT(0)
 #define PM800_CHARGER_SERVER	BIT(1)
@@ -124,9 +127,35 @@ static struct notifier_block bootguard_reboot_nb = {
 	.notifier_call = bootguard_reboot,
 };
 
+/*
+ * Bring-up report, read only: the BUCK1 (core) voltage of each DVC level the
+ * bootloader left, in mV as the vendor decodes it (dvfs-pxa988.c:244). With the
+ * AP DVC level that arch/arm/mach-mmp/pxa988.c prints, this is the core voltage
+ * the CPU runs at before any driver touches it.
+ */
+static void bootguard_report_vcore(struct i2c_client *client)
+{
+	struct i2c_client *power;
+	int mv[4], i, val;
+
+	power = i2c_new_dummy_device(client->adapter, PM800_POWER_PAGE);
+	if (IS_ERR(power)) {
+		pr_err("lt02_bootguard: no PMIC power page: %ld\n", PTR_ERR(power));
+		return;
+	}
+	for (i = 0; i < 4; i++) {
+		val = i2c_smbus_read_byte_data(power, PM800_BUCK1_VL0 + i);
+		mv[i] = val < 0 ? val : ((val & 0x7f) * 125 + 6000 + 9) / 10;
+	}
+	i2c_unregister_device(power);
+	pr_info("lt02_bootguard: BUCK1 levels %d %d %d %d mV\n", mv[0], mv[1], mv[2], mv[3]);
+}
+
 static int bootguard_probe(struct i2c_client *client)
 {
 	int ret;
+
+	bootguard_report_vcore(client);
 
 	bootguard_client = client;
 	ret = bootguard_set(1);

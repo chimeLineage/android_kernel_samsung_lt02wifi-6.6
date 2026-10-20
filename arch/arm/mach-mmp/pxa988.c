@@ -28,6 +28,9 @@
 #define MPMU_CPRR		0x0020		/* include/mach/regs-mpmu.h:24 */
 #define MPMU_WDTPCR		0x0200		/* regs-mpmu.h:50 */
 #define MPMU_APRR		0x1020		/* regs-mpmu.h:53 */
+#define MPMU_DVCR		0x2000		/* regs-mpmu.h:74, PMUM_DVCR */
+#define MPMU_DVC_AP		0x2020		/* regs-mpmu.h:68, PMUM_DVC_AP */
+#define MPMU_DVC_STATUS		0x2040		/* regs-mpmu.h:73, PMUM_DVC_STATUS */
 #define MPMU_APRR_CPR		BIT(0)		/* reset.c:317 */
 #define MPMU_APRR_WDTR		BIT(4)		/* reset.c:316 */
 #define MPMU_CPRR_DSPR		BIT(2)		/* reset.c:318 */
@@ -95,12 +98,20 @@ static int __init pxa988_restart_init(void)
 {
 	if (!of_machine_is_compatible("marvell,pxa988"))
 		return 0;
-	mpmu = ioremap(MPMU_PHYS, 0x2000);
+	mpmu = ioremap(MPMU_PHYS, 0x3000);
 	wdt = ioremap(CP_TIMERS2_PHYS, 0x100);
 	if (!mpmu || !wdt) {
 		pr_err("pxa988: cannot map MPMU or CP_TIMERS2, restart will not work\n");
 		return -ENOMEM;
 	}
+	/*
+	 * Bring-up report of the voltage the bootloader left: the AP DVC level
+	 * picks one of the four BUCK1 levels of the PMIC (vendor
+	 * dvfs-pxa988.c:190; the levels are printed by lt02_bootguard)
+	 */
+	pr_info("pxa988: DVCR 0x%08x DVC_AP 0x%08x DVC_STATUS 0x%08x\n",
+		readl(mpmu + MPMU_DVCR), readl(mpmu + MPMU_DVC_AP),
+		readl(mpmu + MPMU_DVC_STATUS));
 	return 0;
 }
 arch_initcall(pxa988_restart_init);
