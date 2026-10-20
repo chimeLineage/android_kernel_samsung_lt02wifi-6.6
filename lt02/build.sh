@@ -5,7 +5,7 @@
 # fits the vendor 3.4 kexec layout, then copies the result with SHA256SUMS.
 # Run it inside machine-lock.
 #
-# usage: lt02/build.sh [stage]        stage: m1 (default)
+# usage: lt02/build.sh [stage]        stage: m1 (default) or m2 (clock driver)
 # env:   OUT      build dir   (default ../kernel-6.6-out/<stage>)
 #        ENTREGA  output dir  (default ~/Arquivo/Android/lt02wifi/boot66/<stage>-<commit>)
 #        CLANG_DIR            (default the lineage-24 tree's clang-r547379)
