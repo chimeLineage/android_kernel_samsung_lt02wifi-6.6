@@ -119,5 +119,49 @@
 				status = "disabled";
 			};
 		};
+
+		axi@d4200000 {
+			compatible = "simple-bus";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0xd4200000 0x00200000>;
+			ranges;
+
+			/*
+			 * The three SD hosts (vendor pxa988.c:844-846) share one
+			 * interrupt, IRQ_PXA988_MMC (irqs.h:160). "io" is the host's
+			 * function clock, "core" the AXI clock they share
+			 * (lt02/CLOCKS.md).
+			 */
+			mmc1: mmc@d4280000 {
+				compatible = "mrvl,pxav3-mmc";
+				reg = <0xd4280000 0x120>;
+				interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_SDH1>,
+					 <&soc_clocks PXA988_CLK_SDH_AXI>;
+				clock-names = "io", "core";
+				status = "disabled";
+			};
+
+			mmc2: mmc@d4280800 {
+				compatible = "mrvl,pxav3-mmc";
+				reg = <0xd4280800 0x120>;
+				interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_SDH2>,
+					 <&soc_clocks PXA988_CLK_SDH_AXI>;
+				clock-names = "io", "core";
+				status = "disabled";
+			};
+
+			mmc3: mmc@d4281000 {
+				compatible = "mrvl,pxav3-mmc";
+				reg = <0xd4281000 0x120>;
+				interrupts = <GIC_SPI 39 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_SDH3>,
+					 <&soc_clocks PXA988_CLK_SDH_AXI>;
+				clock-names = "io", "core";
+				status = "disabled";
+			};
+		};
 	};
 };

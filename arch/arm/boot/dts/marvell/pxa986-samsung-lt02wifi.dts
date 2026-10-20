@@ -94,6 +94,26 @@
 };
 
 /*
+ * The eMMC, a Samsung M8G1WA (manfid 0x15, 7.28 GiB, read from TWRP) on SDH3,
+ * as the vendor's pxa988_sdh_platdata_mmc3 (board-lt02.c:2104): 8 bit,
+ * permanent, clock delay 0xF. The vendor adds 1.8 V DDR; this stays at high
+ * speed SDR until the bring-up has proved the host. The 6.6 quirk table has no
+ * entry for this chip and marks the M8G2FA, a sibling, as breaking on secure
+ * erase and trim; the vendor 3.4 lists the M8G1WA only as a TLC moviNAND that
+ * wants a sync for speed (MMC_QUIRK_MOVINAND_TLC, block.c:1956). Nothing
+ * erases, trims or discards on it before that is settled.
+ */
+&mmc3 {
+	bus-width = <8>;
+	non-removable;
+	no-sd;
+	no-sdio;
+	no-1-8-v;
+	mrvl,clk-delay-cycles = <0xf>;
+	status = "okay";
+};
+
+/*
  * The vendor 3.4 runs the L2 with AUX_CTRL 0x32c50000 (its boot log): data and
  * instruction prefetch on, no early BRESP and no full line of zeros. 6.6 turns
  * the last two on by itself for a Cortex-A9 with a PL310 r3p3 (AUX 0x46850001 on
