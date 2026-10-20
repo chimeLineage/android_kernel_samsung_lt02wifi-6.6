@@ -112,10 +112,16 @@
  * instruction prefetch on, no early BRESP and no full line of zeros. 6.6 turns
  * the last two on by itself for a Cortex-A9 with a PL310 r3p3 (AUX 0x46850001 on
  * the first D1 boots, which froze at random); keep the vendor's proven setup.
+ * The rest of it, read from TWRP: the shared attribute override (AUX bit 22,
+ * which the 3.4 cache-l2x0.c sets for every PL310) and PREFETCH_CTRL
+ * 0x70000007, double linefill with a prefetch offset of 7.
  */
 &l2 {
 	arm,early-bresp-disable;
 	arm,full-line-zero-disable;
+	arm,shared-override;
+	arm,double-linefill = <1>;
+	arm,prefetch-offset = <7>;
 	prefetch-data = <1>;
 	prefetch-instr = <1>;
 };
