@@ -8,8 +8,11 @@
 # Progress, with the percent and an ETA from the cycles done, goes to
 # ~/Arquivo/Android/lt02wifi/logs/ciclos-<stage>/progress.log.
 #
-# Stops (exit 3) when the tablet does not come back to TWRP in time: that is a
-# boot loop or a hang the guard did not catch, and needs the keys.
+# Stops (exit 3) when the tablet does not come back to TWRP in time (a boot loop
+# or a hang the guard did not catch, which needs the keys), when instalar.sh
+# did not write the KERNEL, or when a cycle pulls the same log as the one before
+# (no run happened: cycle 2 of d6-ddecb259a56a, 20/10, started while TWRP's USB
+# was still restarting and instalar.sh took its failure for a success).
 #
 # usage: lt02/tools/ciclos.sh <stage output dir> <N>
 #   env: VOLTA_S  seconds to wait for TWRP after instalar.sh returns (default 300)
@@ -31,6 +34,7 @@ CSV=$E/ciclos.csv
 nota() { echo "$(date '+%F %T') $*" | tee -a "$PROG"; }
 estado() { adb get-state 2>/dev/null || true; }
 INICIO=$SECONDS
+anterior=
 
 espera_recovery() {  # espera_recovery <seconds>: 0 when TWRP answers, a line a minute meanwhile
     local fim=$((SECONDS + $1)) proxima=$((SECONDS + 60))
@@ -61,6 +65,10 @@ for i in $(seq "$N"); do
     volta=$((SECONDS - t0))
     for _ in $(seq 40); do adb shell 'test -r /proc/last_kmsg' 2>/dev/null && break; sleep 3; done
     adb shell cat /proc/last_kmsg > "$E/teste-$k/last_kmsg.txt" 2>&1
+    soma=$(md5sum < "$E/teste-$k/last_kmsg.txt")
+    [ "$soma" != "$anterior" ] \
+        || { nota "BLOQUEADO: teste-$k trouxe o mesmo log do ciclo anterior, nenhuma rodada aconteceu"; exit 3; }
+    anterior=$soma
     r=$(python3 -I "$K/lt02/tools/resumo-ciclo.py" "$E/teste-$k/last_kmsg.txt")
     echo "teste-$k,$inicio,$volta,$r" >> "$CSV"
     feito=$((SECONDS - INICIO)); media=$((feito / i))
