@@ -20,6 +20,13 @@
  * (the vendor's "charger server" flag) is set on every reboot that is not a
  * power off. The RTC_BR0 address comes from the samsung,rtc-br0 property.
  *
+ * The bootloader leaves the RTC's APB clock off (APBC_RTC 0x2, dumped by stage
+ * D4), and RTC_BR0 then reads 0 whatever is written. Until the PXA988 clock
+ * driver can be referenced with a clocks property, the guard turns on what the
+ * vendor's "rtc" APBC clock turns on (APB and function clocks, and its rtc_pe
+ * gate, bit 7: clock-pxa988.c:3302; APBC_RTC 0x83 on 3.4), at the address of
+ * the samsung,rtc-clock property.
+ *
  * This binds the PMIC base page (0x30 on the power I2C bus) by itself until
  * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
  */
@@ -42,6 +49,8 @@
 #define PM800_RECOVERY		BIT(0)
 #define PM800_CHARGER_SERVER	BIT(1)
 /* "reco" as the vendor packs the first four bytes of "recovery" (reset.c:353) */
+/* APBC_APBCLK | APBC_FNCLK (regs-apbc.h:156) and rtc_pe (clock-pxa988.c:3302) */
+#define APBC_RTC_ON		0x83
 #define RTC_BR0_RECOVERY	0x7265636f
 
 static struct i2c_client *bootguard_client;
@@ -195,10 +204,23 @@ static void bootguard_report_vcore(struct i2c_client *client)
 
 static int bootguard_probe(struct i2c_client *client)
 {
-	u32 addr;
+	void __iomem *clk;
+	u32 addr, val;
 	int ret;
 
 	bootguard_report_vcore(client);
+
+	ret = of_property_read_u32(client->dev.of_node, "samsung,rtc-clock", &addr);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "no samsung,rtc-clock property\n");
+	clk = devm_ioremap(&client->dev, addr, sizeof(u32));
+	if (!clk)
+		return dev_err_probe(&client->dev, -ENOMEM, "cannot map APBC_RTC at 0x%08x\n", addr);
+	val = readl(clk);
+	if ((val & APBC_RTC_ON) != APBC_RTC_ON) {
+		writel(val | APBC_RTC_ON, clk);
+		pr_info("lt02_bootguard: RTC clock 0x%x -> 0x%x\n", val, readl(clk));
+	}
 
 	ret = of_property_read_u32(client->dev.of_node, "samsung,rtc-br0", &addr);
 	if (ret)

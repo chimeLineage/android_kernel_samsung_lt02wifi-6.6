@@ -146,12 +146,15 @@
 		/*
 		 * 88PM800 base page: bit 0 of register 0xEF and "reco" in the RTC
 		 * backup register RTC_BR0 (vendor REG_RTC_BR0, APB + 0x10014,
-		 * reset.c:314) together send the bootloader to the recovery
+		 * reset.c:314) together send the bootloader to the recovery. The
+		 * RTC clock (APBC_RTC, regs-apbc.h:90) is off until the guard turns
+		 * it on, standing in for the PXA988 clock driver.
 		 */
 		bootguard@30 {
 			compatible = "samsung,lt02-bootguard";
 			reg = <0x30>;
 			samsung,rtc-br0 = <0xd4010014>;
+			samsung,rtc-clock = <0xd4015028>;
 		};
 	};
 };
