@@ -127,6 +127,26 @@
 			reg = <0xd4200000 0x00200000>;
 			ranges;
 
+			/* vendor regs-usb.h:20, power by pin at +0x104 (pxa988.c:638) */
+			usb_phy: phy@d4207000 {
+				compatible = "marvell,pxa988-usb-phy";
+				reg = <0xd4207000 0x108>;
+				#phy-cells = <0>;
+				status = "disabled";
+			};
+
+			/* the ChipIdea device controller, vendor regs-usb.h:15, IRQ_PXA988_USB1 */
+			usb: usb@d4208000 {
+				compatible = "marvell,pxa988-usb";
+				reg = <0xd4208000 0x200>;
+				interrupts = <GIC_SPI 44 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_USB>;
+				phys = <&usb_phy>;
+				phy-names = "usb-phy";
+				dr_mode = "peripheral";
+				status = "disabled";
+			};
+
 			/*
 			 * The three SD hosts (vendor pxa988.c:844-846) share one
 			 * interrupt, IRQ_PXA988_MMC (irqs.h:160). "io" is the host's
