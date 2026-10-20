@@ -33,6 +33,16 @@ static const struct ci_hdrc_platform_data ci_zynq_pdata = {
 	.flags          = CI_HDRC_PHY_VBUS_CONTROL,
 };
 
+/*
+ * The PXA988 controller is device only (DCCPARAMS 0x90), so the core reads no
+ * B-session from OTGSC; VBUS is sensed by the 88PM800 PMIC, which has no
+ * extcon driver here yet.
+ */
+static const struct ci_hdrc_platform_data ci_pxa988_pdata = {
+	.capoffset	= DEF_CAPOFFSET,
+	.flags		= CI_HDRC_DISABLE_STREAMING | CI_HDRC_FORCE_VBUS_ACTIVE_ALWAYS,
+};
+
 static const struct ci_hdrc_platform_data ci_zevio_pdata = {
 	.capoffset	= DEF_CAPOFFSET,
 	.flags		= CI_HDRC_REGS_SHARED | CI_HDRC_FORCE_FULLSPEED,
@@ -42,6 +52,7 @@ static const struct of_device_id ci_hdrc_usb2_of_match[] = {
 	{ .compatible = "chipidea,usb2" },
 	{ .compatible = "xlnx,zynq-usb-2.20a", .data = &ci_zynq_pdata },
 	{ .compatible = "lsi,zevio-usb", .data = &ci_zevio_pdata },
+	{ .compatible = "marvell,pxa988-usb", .data = &ci_pxa988_pdata },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, ci_hdrc_usb2_of_match);
