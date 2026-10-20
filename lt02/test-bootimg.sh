@@ -1,0 +1,90 @@
+#!/bin/bash
+# Gate test of lt02/bootimg.sh, offline: a fake stage dir, a reference boot.img
+# made with the 17.1 header values and a fake 17.1 zip. Checks that the boot
+# image keeps every load address and the page size of the reference, carries
+# the zImage with the DTB appended and an empty ramdisk, and that both TWRP
+# zips write the right boot.img to the KERNEL partition behind the device
+# assert. Mutants of the script (DTB not appended, header taken as is) fail.
+# usage: lt02/test-bootimg.sh
+set -u
+K=$(cd "$(dirname "$0")/.." && pwd)
+MK=${MKBOOTIMG:-$HOME/Arquivo/Android/lt02wifi/src/lineage-17.1/system/core/mkbootimg/mkbootimg.py}
+[ -f "$MK" ] || { echo "FALHA mkbootimg.py not found: $MK"; exit 1; }
+T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
+falhas=0
+ok()    { echo "ok    $1"; }
+falha() { echo "FALHA $1"; falhas=$((falhas + 1)); }
+
+E=$T/d1-test; mkdir "$E"
+head -c 70000 /dev/urandom > "$E/zImage"
+head -c 2500 /dev/urandom > "$E/pxa986-samsung-lt02wifi.dtb"
+head -c 5000 /dev/urandom > "$T/k171"; head -c 3000 /dev/urandom > "$T/r171"
+python3 -I "$MK" --kernel "$T/k171" --ramdisk "$T/r171" --base 0x10000000 --kernel_offset 0x8000 \
+    --ramdisk_offset 0x1000000 --second_offset 0xf00000 --tags_offset 0x100 --pagesize 2048 \
+    --header_version 0 --cmdline "androidboot.hardware=pxa988" -o "$T/boot171.img"
+mkdir -p "$T/z/META-INF/com/google/android"
+printf 'binario do twrp' > "$T/z/META-INF/com/google/android/update-binary"
+printf '%s\n' 'assert(getprop("ro.product.device") == "lt02wifi" || getprop("ro.product.device") == "lt02" || abort("E3004: no"););' \
+    'ui_print("17.1");' > "$T/z/META-INF/com/google/android/updater-script"
+(cd "$T/z" && python3 -I -m zipfile -c "$T/z171.zip" META-INF) || { echo "FALHA zip falso"; exit 1; }
+
+roda() {  # roda <script>
+    rm -f "$E"/boot.img "$E"/*.zip "$E"/SHA256SUMS
+    BOOT171=$T/boot171.img ZIP171=$T/z171.zip MKBOOTIMG=$MK bash "$1" "$E" > "$T/saida" 2>&1
+}
+
+confere() {  # confere: python checks; prints the failures, exit 0 when all pass
+    python3 -I - "$E" "$T/boot171.img" <<'PY'
+import gzip, struct, sys, zipfile
+e, ref = sys.argv[1], sys.argv[2]
+falhas = []
+def hdr(p):
+    h = open(p, 'rb').read(1648)
+    return struct.unpack('<10I', h[8:48]), h[64:576].split(b'\0')[0].decode()
+(ks, ka, rs, ra, ss, sa, ta, pg, hv, osv), cmd = hdr(f'{e}/boot.img')
+(_, rka, _, rra, _, rsa, rta, rpg, rhv, _), _ = hdr(ref)
+if (ka, ra, sa, ta, pg, hv) != (rka, rra, rsa, rta, rpg, rhv):
+    falhas.append('enderecos ou pagina diferentes do boot.img do 17.1: '
+                  f'{(hex(ka), hex(ra), hex(sa), hex(ta), pg, hv)} x {(hex(rka), hex(rra), hex(rsa), hex(rta), rpg, rhv)}')
+img = open(f'{e}/boot.img', 'rb').read()
+kern = img[pg:pg + ks]
+if kern != open(f'{e}/zImage', 'rb').read() + open(f'{e}/pxa986-samsung-lt02wifi.dtb', 'rb').read():
+    falhas.append('kernel do boot.img nao e zImage + DTB')
+roff = pg + (ks + pg - 1) // pg * pg
+cpio = gzip.decompress(img[roff:roff + rs])
+if not cpio.startswith(b'070701') or b'TRAILER!!!' not in cpio or cpio.count(b'070701') != 1:
+    falhas.append('ramdisk nao e um cpio vazio')
+if not cmd.endswith('console=tty0 loglevel=7 nosmp rdinit=/init'):
+    falhas.append(f'cmdline: {cmd!r}')
+for nome, boot in (('d1-test.zip', img), ('volta-17.1.zip', open(ref, 'rb').read())):
+    z = zipfile.ZipFile(f'{e}/{nome}')
+    s = z.read('META-INF/com/google/android/updater-script').decode()
+    if z.read('boot.img') != boot:
+        falhas.append(f'{nome}: boot.img errado')
+    if z.read('META-INF/com/google/android/update-binary') != b'binario do twrp':
+        falhas.append(f'{nome}: update-binary nao veio do zip do 17.1')
+    if not s.startswith('assert(getprop("ro.product.device")'):
+        falhas.append(f'{nome}: sem o assert do aparelho')
+    if 'package_extract_file("boot.img", "/dev/block/platform/sdhci-pxav3.2/by-name/KERNEL");' not in s:
+        falhas.append(f'{nome}: nao grava a particao KERNEL')
+print('\n'.join(falhas)); sys.exit(1 if falhas else 0)
+PY
+}
+
+if roda "$K/lt02/bootimg.sh" && out=$(confere); then
+    ok "boot.img com o cabecalho do 17.1, zImage + DTB e ramdisk vazio; zips gravam a KERNEL"
+else
+    falha "bootimg.sh: $(cat "$T/saida") ${out:-}"
+fi
+grep -q 'd1-test.zip' "$E/SHA256SUMS" 2>/dev/null && ok "SHA256SUMS com os artefatos" || falha "SHA256SUMS"
+
+# Mutantes
+sed 's|cat "$E/zImage" "$E/$DTB" > "$E/zImage-dtb"|cp "$E/zImage" "$E/zImage-dtb"|' "$K/lt02/bootimg.sh" > "$T/m1.sh"
+roda "$T/m1.sh"; confere > /dev/null && falha "mutante sem DTB anexado passou" || ok "mutante sem DTB anexado pego"
+sed "s|'--pagesize', str(page)|'--pagesize', '4096'|" "$K/lt02/bootimg.sh" > "$T/m2.sh"
+roda "$T/m2.sh"; confere > /dev/null && falha "mutante com pagina de 4096 passou" || ok "mutante com pagina de 4096 pego"
+roda "$K/lt02/bootimg.sh"; rm -f "$E/zImage"
+BOOT171=$T/boot171.img ZIP171=$T/z171.zip MKBOOTIMG=$MK bash "$K/lt02/bootimg.sh" "$E" > "$T/saida" 2>&1 \
+    && falha "sem zImage passou" || { grep -q 'missing:' "$T/saida" && ok "sem zImage para com 'missing'" || falha "sem zImage: $(cat "$T/saida")"; }
+
+[ $falhas = 0 ] && echo PASSOU || { echo "FALHOU ($falhas)"; exit 1; }
