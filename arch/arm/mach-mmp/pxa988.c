@@ -3,12 +3,107 @@
  *  Marvell PXA988/PXA986 (dual Cortex-A9) support
  *
  *  Only what a device tree cannot express lives here: the L2 cache
- *  auxiliary control value. Everything else (GIC, SCU, APB timer, UART,
- *  framebuffer) is described in pxa988.dtsi.
+ *  auxiliary control value and the watchdog restart. Everything else
+ *  (GIC, SCU, APB timer, UART, framebuffer) is described in pxa988.dtsi.
  */
 
+#include <linux/delay.h>
+#include <linux/init.h>
+#include <linux/io.h>
+#include <linux/of.h>
+#include <linux/printk.h>
+#include <linux/reboot.h>
 #include <asm/mach/arch.h>
 #include <asm/hardware/cache-l2x0.h>
+
+/*
+ * Watchdog restart, the sequence of do_wdt_reset() in the vendor 3.4 kernel
+ * (arch/arm/mach-mmp/reset.c:329): the CP_TIMERS2 watchdog, clocked through
+ * MPMU_WDTPCR, resets the SoC 0x20 ticks after it is armed. The vendor also
+ * writes "reco" to RTC_BR0 for "reboot recovery"; the bootloader does not use
+ * it (it reads bit 0 of PMIC register 0xEF, see drivers/misc/lt02_bootguard.c),
+ * so it is left out.
+ */
+#define MPMU_PHYS		0xd4050000	/* include/mach/addr-map.h:43 */
+#define MPMU_CPRR		0x0020		/* include/mach/regs-mpmu.h:24 */
+#define MPMU_WDTPCR		0x0200		/* regs-mpmu.h:50 */
+#define MPMU_APRR		0x1020		/* regs-mpmu.h:53 */
+#define MPMU_APRR_CPR		BIT(0)		/* reset.c:317 */
+#define MPMU_APRR_WDTR		BIT(4)		/* reset.c:316 */
+#define MPMU_CPRR_DSPR		BIT(2)		/* reset.c:318 */
+#define MPMU_CPRR_BBR		BIT(3)		/* reset.c:319 */
+
+#define CP_TIMERS2_PHYS		0xd4080000	/* lt02/HARDWARE.md, SoC blocks */
+#define TMR_WMER		0x0064		/* include/mach/regs-timers.h:27 */
+#define TMR_WMR			0x0068		/* regs-timers.h:28 */
+#define TMR_WVR			0x006c		/* regs-timers.h:29 */
+#define TMR_WSR			0x0070		/* regs-timers.h:30 */
+#define TMR_WFAR		0x009c		/* regs-timers.h:37 */
+#define TMR_WSAR		0x00a0		/* regs-timers.h:38 */
+
+static void __iomem *mpmu;
+static void __iomem *wdt;
+
+/* The watchdog registers take a write only after this two-word key */
+static void pxa988_wdt_unlock(void)
+{
+	writel(0xbaba, wdt + TMR_WFAR);
+	writel(0xeb10, wdt + TMR_WSAR);
+}
+
+static void pxa988_restart(enum reboot_mode mode, const char *cmd)
+{
+	u32 count;
+
+	if (!mpmu || !wdt) {
+		pr_emerg("pxa988: watchdog not mapped, cannot restart\n");
+		return;
+	}
+
+	/* reset and enable the watchdog clock */
+	writel(0x7, mpmu + MPMU_WDTPCR);
+	readl(mpmu + MPMU_WDTPCR);
+	writel(0x3, mpmu + MPMU_WDTPCR);
+	readl(mpmu + MPMU_WDTPCR);
+
+	/* watchdog counts and resets on match */
+	pxa988_wdt_unlock();
+	writel(0x3, wdt + TMR_WMER);
+
+	/* hold the communication processor and reset its MSA, as the vendor */
+	writel(readl(mpmu + MPMU_APRR) | MPMU_APRR_CPR, mpmu + MPMU_APRR);
+	udelay(10);
+	writel(readl(mpmu + MPMU_CPRR) | MPMU_CPRR_DSPR | MPMU_CPRR_BBR,
+	       mpmu + MPMU_CPRR);
+	udelay(10);
+
+	/* negate the hardware reset to the watchdog after the system reset */
+	writel(readl(mpmu + MPMU_APRR) | MPMU_APRR_WDTR, mpmu + MPMU_APRR);
+
+	/* clear the previous status and match 0x20 ticks from now */
+	pxa988_wdt_unlock();
+	writel(0, wdt + TMR_WSR);
+	count = readl(wdt + TMR_WVR);
+	pxa988_wdt_unlock();
+	writel((0x20 + count) & 0xffff, wdt + TMR_WMR);
+
+	mdelay(1000);
+	pr_emerg("pxa988: the watchdog did not reset the SoC\n");
+}
+
+static int __init pxa988_restart_init(void)
+{
+	if (!of_machine_is_compatible("marvell,pxa988"))
+		return 0;
+	mpmu = ioremap(MPMU_PHYS, 0x2000);
+	wdt = ioremap(CP_TIMERS2_PHYS, 0x100);
+	if (!mpmu || !wdt) {
+		pr_err("pxa988: cannot map MPMU or CP_TIMERS2, restart will not work\n");
+		return -ENOMEM;
+	}
+	return 0;
+}
+arch_initcall(pxa988_restart_init);
 
 static const char *const pxa988_dt_board_compat[] __initconst = {
 	"marvell,pxa988",
@@ -24,4 +119,5 @@ DT_MACHINE_START(PXA988_DT, "Marvell PXA988")
 	.dt_compat	= pxa988_dt_board_compat,
 	.l2c_aux_val	= 0x30800000,
 	.l2c_aux_mask	= 0xfe7fffff,
+	.restart	= pxa988_restart,
 MACHINE_END
