@@ -2,9 +2,12 @@
 /*
  * Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210, "lt02wifi"), Marvell PXA986.
  *
- * First bring-up stage: this kernel is kexec'ed from the vendor 3.4
- * kernel, which leaves the panel lit, the APB timer clocked and the L2
- * cache disabled. Memory layout from the vendor reservations
+ * Two ways in. Stage M1 is kexec'ed from the vendor 3.4 kernel, which
+ * leaves the panel lit, the APB timer clocked and the L2 cache disabled.
+ * Stage D1 is booted by the bootloader itself (zImage with this DTB
+ * appended; the ATAGs fill in memory and the command line, see
+ * lt02/bootimg.sh), relying on the clocks the bootloader leaves on until
+ * the PXA988 clock driver lands. Memory layout from the vendor reservations
  * (arch/arm/mach-mmp/pxa988.c pxa988_reserve() and the bootloader
  * command line "disp_start_addr=0x17000000"); the vendor kernel reports
  * "Memory: 95MB 239MB 648MB = 982MB total" around these holes.
@@ -24,10 +27,9 @@
 		bootargs = "console=tty0 loglevel=7 nosmp rdinit=/init";
 
 		/*
-		 * The panel keeps scanning the vendor kernel's framebuffer
-		 * (1024x600, 32 bpp, 4096 byte lines; pxa168fb "di->bpp 24"
-		 * is the DSI link, the buffer is 4 bytes per pixel). The
-		 * channel order is a guess until the fbinfo dump settles it.
+		 * The panel keeps scanning the framebuffer the bootloader and
+		 * the vendor kernel set up: 1024x600, 32 bpp, 4096 byte lines,
+		 * red at bit 0 (fbinfo on the running 3.4, boot66/dump-20261020-1224).
 		 */
 		framebuffer0: framebuffer@17000000 {
 			compatible = "simple-framebuffer";
@@ -82,6 +84,45 @@
 		framebuffer@17000000 {
 			reg = <0x17000000 0x00800000>;
 			no-map;
+		};
+	};
+
+	/*
+	 * The bootloader turns on the power I2C clock to talk to the PMIC
+	 * (vendor clock-pxa988.c:3042, "i2c clock has been enable in uboot"),
+	 * at 33 MHz (twsi_clk_setrate(), :3064). i2c-pxa only enables its clock
+	 * and never reads the rate. Stands in for the APBC PWRTWSI gate until
+	 * the PXA988 clock driver describes it.
+	 */
+	pwr_twsi_clk: clock-pwr-twsi {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <33000000>;
+		clock-output-names = "pwr-twsi-bootloader";
+	};
+};
+
+&{/soc/apb@d4000000} {
+	/*
+	 * Power I2C (vendor PWR_TWSI, i2c bus 2; lt02/HARDWARE.md): the
+	 * 88PM800 PMIC, the 88PM805 codec and the SMB358 charger. Fast mode
+	 * and polled transfers, as the vendor emeidkb_pwr_i2c_pdata
+	 * (board-lt02.c:1816) and no dependency on the PMIC interrupt yet.
+	 */
+	pwr_i2c: i2c@d4037000 {
+		compatible = "mrvl,mmp-twsi";
+		reg = <0xd4037000 0x1000>;
+		interrupts = <GIC_SPI 54 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&pwr_twsi_clk>;
+		mrvl,i2c-fast-mode;
+		mrvl,i2c-polling;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* 88PM800 base page: register 0xEF bit 0 sends the bootloader to the recovery */
+		bootguard@30 {
+			compatible = "samsung,lt02-bootguard";
+			reg = <0x30>;
 		};
 	};
 };
