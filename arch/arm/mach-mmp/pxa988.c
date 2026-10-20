@@ -22,9 +22,9 @@
  * Watchdog restart, the sequence of do_wdt_reset() in the vendor 3.4 kernel
  * (arch/arm/mach-mmp/reset.c:329): the CP_TIMERS2 watchdog, clocked through
  * MPMU_WDTPCR, resets the SoC 0x20 ticks after it is armed. The vendor also
- * writes "reco" to RTC_BR0 for "reboot recovery"; the bootloader does not use
- * it (it reads bit 0 of PMIC register 0xEF, see drivers/misc/lt02_bootguard.c),
- * so it is left out.
+ * writes "reco" to RTC_BR0 here for "reboot recovery"; drivers/misc/
+ * lt02_bootguard.c writes it from its reboot notifier instead, with the PMIC
+ * bit the bootloader also needs.
  */
 #define MPMU_PHYS		0xd4050000	/* include/mach/addr-map.h:43 */
 #define MPMU_CPRR		0x0020		/* include/mach/regs-mpmu.h:24 */

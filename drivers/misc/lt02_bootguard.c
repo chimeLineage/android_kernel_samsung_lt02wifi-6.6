@@ -2,20 +2,23 @@
 /*
  * SM-T210 (lt02wifi) boot guard: a boot that does not finish lands in TWRP.
  *
- * The Samsung bootloader ("Sbl(1.0.0)") boots the recovery partition when bit
- * 0 of register 0xEF of the 88PM800 PMIC is set. The vendor 3.4 kernel sets
- * it in its reboot notifier for "reboot recovery" and clears it otherwise
- * (arch/arm/mach-mmp/board-lt02.c:3008). "reco" in RTC_BR0, which the vendor
- * reset path also writes, does not decide it: with "reco" there and the bit
- * clear, the tablet booted Android (tested on the tablet, 2026-10-20).
+ * The Samsung bootloader ("Sbl(1.0.0)") boots the recovery partition after a
+ * warm reset only when both recovery markers are set, the way the vendor 3.4
+ * "reboot recovery" leaves them: bit 0 of register 0xEF of the 88PM800 PMIC
+ * (its reboot notifier, arch/arm/mach-mmp/board-lt02.c:3008) and "reco" in the
+ * RTC backup register RTC_BR0 (do_wdt_reset(), reset.c:329). Tested on the
+ * tablet, 2026-10-20: "reco" alone booted Android, the PMIC bit alone booted
+ * the kernel again (a 6.6 "reboot recovery" through the watchdog).
  *
- * The bit is armed at probe, so any reset after that (a panic with panic=N,
- * the watchdog, a long press of the power key) boots TWRP. Userspace disarms
- * it once the boot is good through /sys/module/lt02_bootguard/parameters/armed,
- * the interface the tablet's Lineage 17.1 userspace already uses on the
- * vendor kernel. A reboot keeps the vendor semantics: "recovery" and
- * "bootloader" set the bit, anything else clears it, and bit 1 (the vendor's
- * "charger server" flag) is set on every reboot that is not a power off.
+ * Both are armed at probe, so a reset after that (a panic with panic=N, the
+ * watchdog) boots TWRP; a long press of the power key is a cold boot, which
+ * the bootloader treats as a normal one. Userspace disarms them once the boot
+ * is good through /sys/module/lt02_bootguard/parameters/armed, the interface
+ * the tablet's Lineage 17.1 userspace already uses on the vendor kernel, which
+ * puts RTC_BR0 back as it was. A reboot keeps the vendor semantics: "recovery"
+ * and "bootloader" arm both, anything else disarms them, and bit 1 of 0xEF
+ * (the vendor's "charger server" flag) is set on every reboot that is not a
+ * power off. The RTC_BR0 address comes from the samsung,rtc-br0 property.
  *
  * This binds the PMIC base page (0x30 on the power I2C bus) by itself until
  * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
@@ -23,6 +26,7 @@
 
 #include <linux/err.h>
 #include <linux/i2c.h>
+#include <linux/io.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/mutex.h>
@@ -36,10 +40,26 @@
 #define PM800_RECOVERY_REG	0xef
 #define PM800_RECOVERY		BIT(0)
 #define PM800_CHARGER_SERVER	BIT(1)
+/* "reco" as the vendor packs the first four bytes of "recovery" (reset.c:350) */
+#define RTC_BR0_RECOVERY	0x7265636f
 
 static struct i2c_client *bootguard_client;
+static void __iomem *rtc_br0;
+static u32 rtc_br0_saved;	/* RTC_BR0 before arming, put back on disarm */
 static DEFINE_MUTEX(bootguard_lock);
 static int bootguard_armed;
+
+/* With the lock held: RTC_BR0 to its recovery value or back to the saved one */
+static int bootguard_rtc(bool on)
+{
+	u32 val;
+
+	if (on && !bootguard_armed)
+		rtc_br0_saved = readl(rtc_br0);
+	val = on ? RTC_BR0_RECOVERY : rtc_br0_saved;
+	writel(val, rtc_br0);
+	return readl(rtc_br0) == val ? 0 : -EIO;
+}
 
 static int bootguard_update(u8 clear, u8 set)
 {
@@ -68,6 +88,8 @@ static int bootguard_set(int on)
 		return -ENODEV;
 	mutex_lock(&bootguard_lock);
 	val = bootguard_update(on ? 0 : PM800_RECOVERY, on ? PM800_RECOVERY : 0);
+	if (val >= 0 && bootguard_rtc(on))
+		val = -EIO;
 	if (val >= 0)
 		bootguard_armed = on;
 	mutex_unlock(&bootguard_lock);
@@ -75,7 +97,8 @@ static int bootguard_set(int on)
 		pr_err("lt02_bootguard: %s failed: %d\n", on ? "arming" : "disarming", val);
 		return val;
 	}
-	pr_info("lt02_bootguard: %s (PMIC 0xEF=0x%02x)\n", on ? "armed" : "disarmed", val);
+	pr_info("lt02_bootguard: %s (PMIC 0xEF=0x%02x, RTC_BR0=0x%08x)\n",
+		on ? "armed" : "disarmed", val, readl(rtc_br0));
 	return 0;
 }
 
@@ -114,12 +137,17 @@ static int bootguard_reboot(struct notifier_block *nb, unsigned long code, void 
 		set |= PM800_CHARGER_SERVER;
 	mutex_lock(&bootguard_lock);
 	val = bootguard_update(recovery ? 0 : PM800_RECOVERY, set);
+	if (val >= 0 && bootguard_rtc(recovery))
+		val = -EIO;
+	if (val >= 0)
+		bootguard_armed = recovery;
 	mutex_unlock(&bootguard_lock);
 	if (val < 0)
-		pr_err("lt02_bootguard: reboot (%s): PMIC 0xEF update failed: %d\n",
+		pr_err("lt02_bootguard: reboot (%s): recovery markers update failed: %d\n",
 		       cmd ? cmd : "", val);
 	else
-		pr_info("lt02_bootguard: reboot (%s): PMIC 0xEF=0x%02x\n", cmd ? cmd : "", val);
+		pr_info("lt02_bootguard: reboot (%s): PMIC 0xEF=0x%02x, RTC_BR0=0x%08x\n",
+			cmd ? cmd : "", val, readl(rtc_br0));
 	return NOTIFY_DONE;
 }
 
@@ -153,9 +181,17 @@ static void bootguard_report_vcore(struct i2c_client *client)
 
 static int bootguard_probe(struct i2c_client *client)
 {
+	u32 addr;
 	int ret;
 
 	bootguard_report_vcore(client);
+
+	ret = of_property_read_u32(client->dev.of_node, "samsung,rtc-br0", &addr);
+	if (ret)
+		return dev_err_probe(&client->dev, ret, "no samsung,rtc-br0 property\n");
+	rtc_br0 = devm_ioremap(&client->dev, addr, sizeof(u32));
+	if (!rtc_br0)
+		return dev_err_probe(&client->dev, -ENOMEM, "cannot map RTC_BR0 at 0x%08x\n", addr);
 
 	bootguard_client = client;
 	ret = bootguard_set(1);

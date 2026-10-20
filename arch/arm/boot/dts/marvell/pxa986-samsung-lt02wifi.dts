@@ -137,10 +137,15 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		/* 88PM800 base page: register 0xEF bit 0 sends the bootloader to the recovery */
+		/*
+		 * 88PM800 base page: bit 0 of register 0xEF and "reco" in the RTC
+		 * backup register RTC_BR0 (vendor REG_RTC_BR0, APB + 0x10014,
+		 * reset.c:314) together send the bootloader to the recovery
+		 */
 		bootguard@30 {
 			compatible = "samsung,lt02-bootguard";
 			reg = <0x30>;
+			samsung,rtc-br0 = <0xd4010014>;
 		};
 	};
 };
