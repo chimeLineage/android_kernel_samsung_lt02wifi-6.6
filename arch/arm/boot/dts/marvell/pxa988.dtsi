@@ -7,11 +7,12 @@
  * PXA988_DEVICE() table in pxa988.c). Vendor IRQ n is GIC SPI n - 32
  * (IRQ_PXA988_START is 32).
  *
- * No clock driver yet: the blocks used here were left running by the
- * kernel this one is kexec'ed from, and the APB timer runs at 3.25 MHz
- * (APBC_PXA988_TIMERS FNCLKSEL(3) in the vendor pxa988_timer_init()).
+ * Clocks come from the PXA988 clock driver (drivers/clk/mmp/clk-of-pxa988.c,
+ * lt02/CLOCKS.md), with the selections and rates of the vendor kernel: the
+ * APB timer at 3.25 MHz, the UARTs at 14.7456 MHz.
  */
 
+#include <dt-bindings/clock/marvell,pxa988.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 
 / {
@@ -74,6 +75,17 @@
 			arm,standby-mode = <1>;
 		};
 
+		/* vendor addr-map.h: MPMU, APMU, APBC, APBCP */
+		soc_clocks: clock-controller@d4050000 {
+			compatible = "marvell,pxa988-clock";
+			reg = <0xd4050000 0x2000>,
+			      <0xd4282800 0x400>,
+			      <0xd4015000 0x1000>,
+			      <0xd403b000 0x1000>;
+			reg-names = "mpmu", "apmu", "apbc", "apbcp";
+			#clock-cells = <1>;
+		};
+
 		apb@d4000000 {
 			compatible = "simple-bus";
 			#address-cells = <1>;
@@ -86,6 +98,7 @@
 				compatible = "mrvl,mmp-timer";
 				reg = <0xd4014000 0x100>;
 				interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_TIMERS1>;
 			};
 
 			uart1: serial@d4017000 {
@@ -93,6 +106,7 @@
 				reg = <0xd4017000 0x30>;
 				reg-shift = <2>;
 				interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_UART1>;
 				status = "disabled";
 			};
 
@@ -101,6 +115,7 @@
 				reg = <0xd4018000 0x30>;
 				reg-shift = <2>;
 				interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_UART2>;
 				status = "disabled";
 			};
 		};
