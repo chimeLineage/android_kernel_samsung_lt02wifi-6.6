@@ -44,6 +44,7 @@ the vendor clears `APBC_FNCLKSEL(7)`, three bits).
 | `sdh2_clk` (42) | APMU + 0x058 | b1 + b4 | 89.1 MHz | "io" of the Wi-Fi host at 0xd4280800 | clock-pxa988.c:981, :1038 |
 | `sdh3_mix` (no ID) | APMU + 0x0e0 | source b6 = 0, divider b8-10 = 1 | 208 MHz | parent of `sdh3_clk` | regs-apmu.h:56 (`APMU_SDH2` for PXA988); clock-pxa988.c:1110-1128 ("Emmc 208M") |
 | `sdh3_clk` (43) | APMU + 0x0e0 | b1 + b4 | 208 MHz | "io" of the eMMC host at 0xd4281000 | clock-pxa988.c:981, :1038 |
+| `usb_clk` (44) | APMU + 0x05c | b3 AXI clock, b0 out of reset; on 0x9, off 0x0 | none (bus clock) | the USB device controller at 0xd4208000 | regs-apmu.h:40; clock-pxa988.c:3013-3028, :3346 ("UDCCLK"); 0x9 on 3.4 with the gadget up (TWRP) |
 
 Vendor numbering: the device table counts UARTs, I2C, PWM and SD hosts as
 the DT does (pxa988.c:834-846: uart1 0xd4017000, pwm4 0xd401ac00, sdh1-3);

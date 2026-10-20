@@ -34,5 +34,6 @@
 #define PXA988_CLK_SDH1			41
 #define PXA988_CLK_SDH2			42
 #define PXA988_CLK_SDH3			43
+#define PXA988_CLK_USB			44
 
 #endif

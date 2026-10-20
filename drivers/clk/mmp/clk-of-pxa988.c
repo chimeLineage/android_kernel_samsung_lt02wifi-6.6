@@ -50,6 +50,7 @@
 #define APMU_SDH0		0x054
 #define APMU_SDH1		0x058
 #define APMU_SDH2		0x0e0
+#define APMU_USB		0x05c	/* regs-apmu.h:40 */
 
 /* APB clock control bits (regs-apbc.h:156-163) */
 #define APBC_APBCLK		BIT(0)
@@ -69,7 +70,11 @@
 #define SDH_FCLK_DIV_WIDTH	3
 #define SDH_FCLK_REQ_BIT	11
 
-#define NR_CLKS			(PXA988_CLK_SDH3 + 1)
+/* USB device controller clock (clock-pxa988.c:3013-3014) */
+#define USB_AXI_RST		BIT(0)
+#define USB_AXICLK_EN		BIT(3)
+
+#define NR_CLKS			(PXA988_CLK_USB + 1)
 
 struct pxa988_clk_unit {
 	struct mmp_clk_unit unit;
@@ -254,6 +259,18 @@ static struct mmp_param_gate_clk sdh_axi_gate_clk[] = {
 };
 
 /*
+ * The USB device controller's AXI clock and reset, "UDCCLK" of the 3.4
+ * (clock-pxa988.c:3346): udc_clk_enable() writes both bits, udc_clk_disable()
+ * clears them (:3015-3028). 0x9 on 3.4 with the gadget running (TWRP).
+ */
+static DEFINE_SPINLOCK(usb_lock);
+
+static struct mmp_param_gate_clk usb_gate_clk[] = {
+	{PXA988_CLK_USB, "usb_clk", NULL, 0, APMU_USB, USB_AXICLK_EN | USB_AXI_RST,
+	 USB_AXICLK_EN | USB_AXI_RST, 0, 0, &usb_lock},
+};
+
+/*
  * As sdhc_clk_init() (clock-pxa988.c:1015) does, programs the source and
  * divider with a frequency change request; registers already holding
  * them are left alone.
@@ -296,6 +313,8 @@ static void __init pxa988_axi_periph_clk_init(struct pxa988_clk_unit *pxa_unit)
 
 	mmp_register_gate_clks(unit, sdh_axi_gate_clk, pxa_unit->apmu_base,
 			       ARRAY_SIZE(sdh_axi_gate_clk));
+	mmp_register_gate_clks(unit, usb_gate_clk, pxa_unit->apmu_base,
+			       ARRAY_SIZE(usb_gate_clk));
 
 	for (i = 0; i < ARRAY_SIZE(sdh_clks); i++) {
 		reg = pxa_unit->apmu_base + sdh_clks[i].offset;
