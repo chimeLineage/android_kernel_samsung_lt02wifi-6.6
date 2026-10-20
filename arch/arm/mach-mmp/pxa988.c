@@ -3,13 +3,15 @@
  *  Marvell PXA988/PXA986 (dual Cortex-A9) support
  *
  *  Only what a device tree cannot express lives here: the L2 cache
- *  auxiliary control value and the watchdog restart. Everything else
- *  (GIC, SCU, APB timer, UART, framebuffer) is described in pxa988.dtsi.
+ *  auxiliary control value, quieting the Marvell ICU next to the GIC and
+ *  the watchdog restart. Everything else (GIC, SCU, APB timer, UART,
+ *  framebuffer) is described in pxa988.dtsi.
  */
 
 #include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/irqchip.h>
 #include <linux/of.h>
 #include <linux/printk.h>
 #include <linux/reboot.h>
@@ -43,6 +45,67 @@
 #define TMR_WSR			0x0070		/* regs-timers.h:30 */
 #define TMR_WFAR		0x009c		/* regs-timers.h:37 */
 #define TMR_WSAR		0x00a0		/* regs-timers.h:38 */
+
+/*
+ * The Marvell ICU sits next to the GIC and can drive the cores' legacy IRQ and
+ * FIQ lines, which the GIC passes through while its bypass is enabled (the GIC
+ * driver keeps the bypass bits it finds). Before the GIC comes up, the vendor
+ * masks the ICU's global outputs for every core and leaves each source routed
+ * to core 0 as an IRQ with priority 0, that is masked (mmp_wakeupgen_init(),
+ * arch/arm/mach-mmp/wakeupgen.c), except the three the CP owns. Without it a
+ * source the bootloader left unmasked raises an FIQ that nobody handles and the
+ * kernel freezes on the spot (the D1 boots, 10 to 25 s in).
+ */
+#define ICU_PHYS		0xd4282000	/* include/mach/regs-icu.h:16 */
+#define ICU_INT_CONF(n)		((n) << 2)	/* regs-icu.h:19 */
+#define ICU_INT_CONF_CPU0	BIT(6)		/* wakeupgen.c:27 */
+#define ICU_INT_CONF_IRQ	BIT(4)		/* wakeupgen.c:30, IRQ rather than FIQ */
+#define ICU_A9C0_FIQ_NUM	0x108		/* regs-icu.h:187 */
+#define ICU_A9C0_IRQ_NUM	0x10c		/* regs-icu.h:188 */
+#define ICU_CP_GBL_INT_MSK	0x110		/* regs-icu.h:189 */
+#define ICU_A9C0_GBL_INT_MSK	0x114		/* regs-icu.h:190 */
+#define ICU_A9C1_GBL_INT_MSK	0x144		/* pxa988_headsmp.S:76 */
+#define ICU_GBL_MASK_IRQ_FIQ	0x3
+#define ICU_NR_SOURCES		64
+/* CP-owned sources (include/mach/irqs.h:121, :152, :153, minus 32) */
+#define ICU_SRC_AIRQ		0
+#define ICU_SRC_CP_TIMER1	31
+#define ICU_SRC_CP_TIMER2_3	32
+#define GIC_CPU_PHYS		0xd1dfe100	/* pxa988.dtsi, GIC CPU interface */
+#define GIC_CPU_CTRL		0x00
+
+static void __init pxa988_init_irq(void)
+{
+	void __iomem *icu = ioremap(ICU_PHYS, 0x200);
+	void __iomem *gicc = ioremap(GIC_CPU_PHYS, 0x100);
+	int src;
+
+	if (!icu || !gicc) {
+		pr_err("pxa988: cannot map the ICU or the GIC CPU interface, ICU left as found\n");
+	} else {
+		/* What the bootloader left, before it changes */
+		pr_info("pxa988: ICU global masks CP 0x%x C0 0x%x C1 0x%x, C0 FIQ/IRQ num 0x%x/0x%x, GICC_CTLR 0x%x\n",
+			readl(icu + ICU_CP_GBL_INT_MSK), readl(icu + ICU_A9C0_GBL_INT_MSK),
+			readl(icu + ICU_A9C1_GBL_INT_MSK), readl(icu + ICU_A9C0_FIQ_NUM),
+			readl(icu + ICU_A9C0_IRQ_NUM), readl(gicc + GIC_CPU_CTRL));
+		writel(ICU_GBL_MASK_IRQ_FIQ, icu + ICU_CP_GBL_INT_MSK);
+		writel(ICU_GBL_MASK_IRQ_FIQ, icu + ICU_A9C0_GBL_INT_MSK);
+		writel(ICU_GBL_MASK_IRQ_FIQ, icu + ICU_A9C1_GBL_INT_MSK);
+		for (src = 0; src < ICU_NR_SOURCES; src++) {
+			if (src == ICU_SRC_AIRQ || src == ICU_SRC_CP_TIMER1 ||
+			    src == ICU_SRC_CP_TIMER2_3)
+				writel(readl(icu + ICU_INT_CONF(src)) & ~ICU_INT_CONF_CPU0,
+				       icu + ICU_INT_CONF(src));
+			else
+				writel(ICU_INT_CONF_IRQ | ICU_INT_CONF_CPU0, icu + ICU_INT_CONF(src));
+		}
+	}
+	if (icu)
+		iounmap(icu);
+	if (gicc)
+		iounmap(gicc);
+	irqchip_init();
+}
 
 static void __iomem *mpmu;
 static void __iomem *wdt;
@@ -130,5 +193,6 @@ DT_MACHINE_START(PXA988_DT, "Marvell PXA988")
 	.dt_compat	= pxa988_dt_board_compat,
 	.l2c_aux_val	= 0x30800000,
 	.l2c_aux_mask	= 0xfe7fffff,
+	.init_irq	= pxa988_init_irq,
 	.restart	= pxa988_restart,
 MACHINE_END
