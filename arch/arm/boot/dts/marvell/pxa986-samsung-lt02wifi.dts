@@ -91,20 +91,6 @@
 			no-map;
 		};
 	};
-
-	/*
-	 * The bootloader turns on the power I2C clock to talk to the PMIC
-	 * (vendor clock-pxa988.c:3042, "i2c clock has been enable in uboot"),
-	 * at 33 MHz (twsi_clk_setrate(), :3064). i2c-pxa only enables its clock
-	 * and never reads the rate. Stands in for the APBC PWRTWSI gate until
-	 * the PXA988 clock driver describes it.
-	 */
-	pwr_twsi_clk: clock-pwr-twsi {
-		compatible = "fixed-clock";
-		#clock-cells = <0>;
-		clock-frequency = <33000000>;
-		clock-output-names = "pwr-twsi-bootloader";
-	};
 };
 
 /*
@@ -137,7 +123,7 @@
 		compatible = "mrvl,mmp-twsi";
 		reg = <0xd4037000 0x1000>;
 		interrupts = <GIC_SPI 54 IRQ_TYPE_LEVEL_HIGH>;
-		clocks = <&pwr_twsi_clk>;
+		clocks = <&soc_clocks PXA988_CLK_I2C2>;	/* PWRTWSI, lt02/CLOCKS.md */
 		mrvl,i2c-fast-mode;
 		mrvl,i2c-polling;
 		#address-cells = <1>;
@@ -146,15 +132,15 @@
 		/*
 		 * 88PM800 base page: bit 0 of register 0xEF and "reco" in the RTC
 		 * backup register RTC_BR0 (vendor REG_RTC_BR0, APB + 0x10014,
-		 * reset.c:314) together send the bootloader to the recovery. The
-		 * RTC clock (APBC_RTC, regs-apbc.h:90) is off until the guard turns
-		 * it on, standing in for the PXA988 clock driver.
+		 * reset.c:314) and the boot reason in register 0xEA together send
+		 * the bootloader to the recovery. The RTC clock is off until the
+		 * guard enables it: RTC_BR0 reads 0 without it.
 		 */
 		bootguard@30 {
 			compatible = "samsung,lt02-bootguard";
 			reg = <0x30>;
 			samsung,rtc-br0 = <0xd4010014>;
-			samsung,rtc-clock = <0xd4015028>;
+			clocks = <&soc_clocks PXA988_CLK_RTC>;
 		};
 	};
 };
