@@ -63,7 +63,11 @@ for i in $(seq "$N"); do
     espera_recovery "$VOLTA_S" \
         || { nota "BLOQUEADO: nao voltou ao TWRP em $((SECONDS - t0)) s (ciclo $i, teste-$k)"; exit 3; }
     volta=$((SECONDS - t0))
-    for _ in $(seq 40); do adb shell 'test -r /proc/last_kmsg' 2>/dev/null && break; sleep 3; done
+    # TWRP's adbd always exits 0: the answer is in the output
+    for _ in $(seq 40); do
+        [ "$(adb shell 'test -r /proc/last_kmsg && echo SIM' 2>/dev/null | tr -d '\r')" = SIM ] && break
+        sleep 3
+    done
     adb shell cat /proc/last_kmsg > "$E/teste-$k/last_kmsg.txt" 2>&1
     soma=$(md5sum < "$E/teste-$k/last_kmsg.txt")
     [ "$soma" != "$anterior" ] \
