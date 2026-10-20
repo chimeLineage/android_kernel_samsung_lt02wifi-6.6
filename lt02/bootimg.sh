@@ -2,12 +2,13 @@
 # Packs a bring-up stage for the bootloader of the SM-T210 (the Samsung Sbl),
 # into the stage's output dir:
 #   zImage-dtb     the zImage with the board DTB appended (CONFIG_ARM_APPENDED_DTB;
-#                  the Sbl passes ATAGs, folded in by CONFIG_ARM_ATAG_DTB_COMPAT)
+#                  the Sbl passes ATAGs, folded in by CONFIG_ARM_ATAG_DTB_COMPAT).
+#                  The Sbl ignores the boot.img command line, so EXTRA_BOOTARGS go
+#                  into /chosen/bootargs of this copy of the DTB instead
 #   boot.img       Android boot image v0 with the load addresses and page size
 #                  read from the Lineage 17.1 boot.img the Sbl boots (BOOT171),
-#                  an empty ramdisk (the kernel carries its own initramfs; the
-#                  Sbl still loads the boot.img ramdisk and passes initrd=, and
-#                  an empty cpio adds nothing) and the stage command line
+#                  an empty ramdisk (the kernel carries its own initramfs) and,
+#                  for whoever reads the header, the final bootargs as command line
 #   <stage>.zip    TWRP zip that writes boot.img to the KERNEL partition
 #   volta-17.1.zip TWRP zip that writes BOOT171 back
 # and appends them to SHA256SUMS.
@@ -16,7 +17,8 @@
 # env:   BOOT171    17.1 boot.img     (default boot17/b13/boot.img)
 #        ZIP171     17.1 zip, for the TWRP update-binary (default boot17/b13/lineage-17.1-b13.zip)
 #        MKBOOTIMG  mkbootimg.py      (default the 17.1 tree's system/core/mkbootimg)
-#        CMDLINE    boot.img command line (default below)
+#        DTC        dtc               (default the lineage-24 tree's prebuilt)
+#        EXTRA_BOOTARGS  appended to the DT bootargs (an experiment without a rebuild)
 set -euo pipefail
 K=$(cd "$(dirname "$0")/.." && pwd)
 E=${1:?usage: lt02/bootimg.sh <stage output dir>}
@@ -24,18 +26,33 @@ L=$HOME/Arquivo/Android/lt02wifi
 BOOT171=${BOOT171:-$L/boot17/b13/boot.img}
 ZIP171=${ZIP171:-$L/boot17/b13/lineage-17.1-b13.zip}
 MKBOOTIMG=${MKBOOTIMG:-$L/src/lineage-17.1/system/core/mkbootimg/mkbootimg.py}
-# The Sbl puts its own arguments (console=ttyS1,115200 among them) before the
-# boot.img ones, so this console=tty0 is the last one and wins
-CMDLINE=${CMDLINE:-console=tty0 loglevel=7 nosmp rdinit=/init}
+DTC=${DTC:-$HOME/BuildDir/lineage-24/prebuilts/misc/linux-x86/dtc/dtc}
+EXTRA_BOOTARGS=${EXTRA_BOOTARGS:-}
 DTB=pxa986-samsung-lt02wifi.dtb
 KERNEL_PART=/dev/block/platform/sdhci-pxav3.2/by-name/KERNEL
 
-for f in "$E/zImage" "$E/$DTB" "$BOOT171" "$ZIP171" "$MKBOOTIMG"; do
+for f in "$E/zImage" "$E/$DTB" "$BOOT171" "$ZIP171" "$MKBOOTIMG" "$DTC"; do
     [ -f "$f" ] || { echo "missing: $f"; exit 2; }
 done
 STAGE=$(basename "$E")
 
-cat "$E/zImage" "$E/$DTB" > "$E/zImage-dtb"
+cp "$E/$DTB" "$E/appended.dtb"
+if [ -n "$EXTRA_BOOTARGS" ]; then
+    "$DTC" -q -I dtb -O dts -o "$E/appended.dts" "$E/$DTB"
+    python3 -I - "$E/appended.dts" "$EXTRA_BOOTARGS" <<'PY'
+import re, sys
+p, extra = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s, n = re.subn(r'(bootargs = ")([^"]*)(";)', lambda m: m.group(1) + m.group(2) + ' ' + extra + m.group(3), s)
+if n != 1:
+    sys.exit(f'{p}: {n} bootargs properties, expected 1')
+open(p, 'w').write(s)
+PY
+    "$DTC" -q -I dts -O dtb -o "$E/appended.dtb" "$E/appended.dts"
+fi
+BOOTARGS=$("$DTC" -q -I dtb -O dts "$E/appended.dtb" | sed -n 's/.*bootargs = "\(.*\)";/\1/p')
+[ -n "$BOOTARGS" ] || { echo "no bootargs in $E/appended.dtb"; exit 1; }
+cat "$E/zImage" "$E/appended.dtb" > "$E/zImage-dtb"
 
 python3 -I - "$BOOT171" "$E" <<'PY'
 import gzip, struct, sys
@@ -62,7 +79,7 @@ open(f'{out}/ramdisk-empty.cpio.gz', 'wb').write(gzip.compress(rec, mtime=0))
 PY
 mapfile -t ARGS < "$E/bootimg.args"
 python3 -I "$MKBOOTIMG" --kernel "$E/zImage-dtb" --ramdisk "$E/ramdisk-empty.cpio.gz" \
-    "${ARGS[@]}" --cmdline "$CMDLINE" -o "$E/boot.img"
+    "${ARGS[@]}" --cmdline "$BOOTARGS" -o "$E/boot.img"
 
 python3 -I - "$ZIP171" "$E" "$STAGE" "$BOOT171" "$KERNEL_PART" <<'PY'
 import re, sys, zipfile
@@ -90,4 +107,4 @@ pack(f'{out}/volta-17.1.zip', 'SM-T210: boot do Lineage 17.1 de volta', boot171)
 PY
 
 (cd "$E" && sha256sum zImage-dtb boot.img "$STAGE.zip" volta-17.1.zip >> SHA256SUMS)
-echo "== $E: boot.img $(stat -c%s "$E/boot.img") bytes, $STAGE.zip, volta-17.1.zip"
+echo "== $E: boot.img $(stat -c%s "$E/boot.img") bytes, bootargs \"$BOOTARGS\", $STAGE.zip, volta-17.1.zip"
