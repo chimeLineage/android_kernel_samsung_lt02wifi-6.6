@@ -24,6 +24,7 @@
  * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
  */
 
+#include <linux/delay.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/io.h>
@@ -40,7 +41,7 @@
 #define PM800_RECOVERY_REG	0xef
 #define PM800_RECOVERY		BIT(0)
 #define PM800_CHARGER_SERVER	BIT(1)
-/* "reco" as the vendor packs the first four bytes of "recovery" (reset.c:350) */
+/* "reco" as the vendor packs the first four bytes of "recovery" (reset.c:353) */
 #define RTC_BR0_RECOVERY	0x7265636f
 
 static struct i2c_client *bootguard_client;
@@ -49,16 +50,29 @@ static u32 rtc_br0_saved;	/* RTC_BR0 before arming, put back on disarm */
 static DEFINE_MUTEX(bootguard_lock);
 static int bootguard_armed;
 
-/* With the lock held: RTC_BR0 to its recovery value or back to the saved one */
+/*
+ * With the lock held: RTC_BR0 to its recovery value or back to the saved one.
+ * A write does not read back at once (a single write and read failed on 6.6,
+ * stage D4); the vendor writes until it does (reset.c:358), here for up to
+ * 100 ms.
+ */
 static int bootguard_rtc(bool on)
 {
 	u32 val;
+	int i;
 
 	if (on && !bootguard_armed)
 		rtc_br0_saved = readl(rtc_br0);
 	val = on ? RTC_BR0_RECOVERY : rtc_br0_saved;
-	writel(val, rtc_br0);
-	return readl(rtc_br0) == val ? 0 : -EIO;
+	for (i = 0; i < 1000; i++) {
+		writel(val, rtc_br0);
+		udelay(100);
+		if (readl(rtc_br0) == val)
+			return 0;
+	}
+	pr_err("lt02_bootguard: RTC_BR0 reads 0x%08x after writing 0x%08x for 100 ms\n",
+	       readl(rtc_br0), val);
+	return -EIO;
 }
 
 static int bootguard_update(u8 clear, u8 set)
