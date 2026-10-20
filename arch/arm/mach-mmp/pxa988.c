@@ -3,9 +3,9 @@
  *  Marvell PXA988/PXA986 (dual Cortex-A9) support
  *
  *  Only what a device tree cannot express lives here: the L2 cache
- *  auxiliary control value, quieting the Marvell ICU next to the GIC and
- *  the watchdog restart. Everything else (GIC, SCU, APB timer, UART,
- *  framebuffer) is described in pxa988.dtsi.
+ *  auxiliary control value, enabling the SCU, quieting the Marvell ICU next
+ *  to the GIC and the watchdog restart. Everything else (GIC, APB timer,
+ *  UART, framebuffer) is described in pxa988.dtsi.
  */
 
 #include <linux/delay.h>
@@ -13,10 +13,12 @@
 #include <linux/io.h>
 #include <linux/irqchip.h>
 #include <linux/of.h>
+#include <linux/of_address.h>
 #include <linux/printk.h>
 #include <linux/reboot.h>
 #include <asm/mach/arch.h>
 #include <asm/hardware/cache-l2x0.h>
+#include <asm/smp_scu.h>
 
 /*
  * Watchdog restart, the sequence of do_wdt_reset() in the vendor 3.4 kernel
@@ -74,12 +76,42 @@
 #define GIC_CPU_PHYS		0xd1dfe100	/* pxa988.dtsi, GIC CPU interface */
 #define GIC_CPU_CTRL		0x00
 
+/*
+ * The bootloader leaves the SCU off (SCU_CTRL 0, read on 6.6 by stage D4)
+ * while the kernel runs with the SMP bit of ACTLR set. The vendor 3.4 kernel
+ * enables it in platform_smp_prepare_cpus() (platsmp.c:202; SCU_CTRL 0x21 on
+ * the board, read from TWRP); mainline does that only from SMP operations,
+ * which this machine does not have yet. Done here, the first machine hook
+ * that can map it.
+ */
+static void __init pxa988_init_scu(void)
+{
+	struct device_node *np;
+	void __iomem *scu;
+	u32 before;
+
+	if (!IS_ENABLED(CONFIG_SMP) || !IS_ENABLED(CONFIG_HAVE_ARM_SCU))
+		return;
+	np = of_find_compatible_node(NULL, NULL, "arm,cortex-a9-scu");
+	scu = of_iomap(np, 0);
+	of_node_put(np);
+	if (!scu) {
+		pr_err("pxa988: cannot map the SCU, left off\n");
+		return;
+	}
+	before = readl(scu);
+	scu_enable(scu);
+	pr_info("pxa988: SCU_CTRL 0x%x -> 0x%x\n", before, readl(scu));
+	iounmap(scu);
+}
+
 static void __init pxa988_init_irq(void)
 {
 	void __iomem *icu = ioremap(ICU_PHYS, 0x200);
 	void __iomem *gicc = ioremap(GIC_CPU_PHYS, 0x100);
 	int src;
 
+	pxa988_init_scu();
 	if (!icu || !gicc) {
 		pr_err("pxa988: cannot map the ICU or the GIC CPU interface, ICU left as found\n");
 	} else {
