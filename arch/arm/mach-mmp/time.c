@@ -15,6 +15,7 @@
  * the clock source, and match comparator #1 used as clock event device.
  */
 
+#include <linux/delay.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/interrupt.h>
@@ -79,6 +80,23 @@ static irqreturn_t timer_interrupt(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
+/*
+ * Disabling a counter reaches it only a couple of timer clock cycles later
+ * (615 ns at 3.25 MHz). Enabling it again before that keeps the old count,
+ * which can already be past the new match: the event is then lost until the
+ * 32-bit counter wraps, 22 minutes at 3.25 MHz, and an idle kernel freezes.
+ * On the PXA988 of the SM-T210 that froze the kernel at random 10 to 25 s
+ * after boot with the periodic tick. The vendor 3.4 switches the counter to
+ * the fast clock around the reprogramming (CONFIG_PXA_32KTIMER) and Marvell's
+ * later timer-mmp.c waits in timer_counter_disable(); wait here.
+ */
+static void timer0_disable(void)
+{
+	__raw_writel(0x02, mmp_timer_base + TMR_CER);
+	__raw_readl(mmp_timer_base + TMR_CER);
+	udelay(1);
+}
+
 static int timer_set_next_event(unsigned long delta,
 				struct clock_event_device *dev)
 {
@@ -89,7 +107,7 @@ static int timer_set_next_event(unsigned long delta,
 	/*
 	 * Disable timer 0.
 	 */
-	__raw_writel(0x02, mmp_timer_base + TMR_CER);
+	timer0_disable();
 
 	/*
 	 * Clear and enable timer match 0 interrupt.
