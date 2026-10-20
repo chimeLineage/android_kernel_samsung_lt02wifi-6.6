@@ -103,6 +103,17 @@ config PHY_PXA_28NM_USB2
 
 	  To compile this driver as a module, choose M here.
 
+config PHY_PXA988_USB
+	tristate "Marvell PXA988 USB PHY Driver"
+	depends on ARCH_MMP || COMPILE_TEST
+	depends on HAS_IOMEM
+	select GENERIC_PHY
+	help
+	  Enable this to support the USB 2.0 PHY of the Marvell PXA988 and
+	  PXA986, used with the ChipIdea device controller of those SoCs.
+
+	  To compile this driver as a module, choose M here.
+
 config PHY_PXA_USB
 	tristate "Marvell PXA USB PHY Driver"
 	depends on ARCH_PXA || ARCH_MMP || COMPILE_TEST
