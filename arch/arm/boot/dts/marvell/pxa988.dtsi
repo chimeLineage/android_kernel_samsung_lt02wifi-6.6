@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Marvell PXA988/PXA986: dual Cortex-A9 MPCore.
+ *
+ * Addresses and interrupt numbers come from the vendor 3.4 kernel of the
+ * SM-T210 (arch/arm/mach-mmp/include/mach/addr-map.h, irqs.h and the
+ * PXA988_DEVICE() table in pxa988.c). Vendor IRQ n is GIC SPI n - 32
+ * (IRQ_PXA988_START is 32).
+ *
+ * No clock driver yet: the blocks used here were left running by the
+ * kernel this one is kexec'ed from, and the APB timer runs at 3.25 MHz
+ * (APBC_PXA988_TIMERS FNCLKSEL(3) in the vendor pxa988_timer_init()).
+ */
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "marvell,pxa988";
+	interrupt-parent = <&gic>;
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			compatible = "arm,cortex-a9";
+			device_type = "cpu";
+			next-level-cache = <&l2>;
+			reg = <0>;
+		};
+
+		cpu@1 {
+			compatible = "arm,cortex-a9";
+			device_type = "cpu";
+			next-level-cache = <&l2>;
+			reg = <1>;
+		};
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		/* PERI_PHYS_BASE 0xd1dfe000: SCU, GIC CPU interface, TWD */
+		scu: scu@d1dfe000 {
+			compatible = "arm,cortex-a9-scu";
+			reg = <0xd1dfe000 0x100>;
+		};
+
+		gic: interrupt-controller@d1dff000 {
+			compatible = "arm,cortex-a9-gic";
+			reg = <0xd1dff000 0x1000>,
+			      <0xd1dfe100 0x100>;
+			interrupt-controller;
+			#interrupt-cells = <3>;
+		};
+
+		/*
+		 * Vendor l2x0 setup: tag and data latency registers 0x010
+		 * (read 2, write 1, setup 1) and power control 0x3.
+		 */
+		l2: cache-controller@d1dfb000 {
+			compatible = "arm,pl310-cache";
+			reg = <0xd1dfb000 0x1000>;
+			cache-unified;
+			cache-level = <2>;
+			arm,tag-latency = <2 1 1>;
+			arm,data-latency = <2 1 1>;
+			arm,dynamic-clock-gating = <1>;
+			arm,standby-mode = <1>;
+		};
+
+		apb@d4000000 {
+			compatible = "simple-bus";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0xd4000000 0x00200000>;
+			ranges;
+
+			/* TIMERS1, AP timer 1 (vendor IRQ_PXA988_AP_TIMER1) */
+			timer@d4014000 {
+				compatible = "mrvl,mmp-timer";
+				reg = <0xd4014000 0x100>;
+				interrupts = <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+			};
+
+			uart1: serial@d4017000 {
+				compatible = "mrvl,mmp-uart";
+				reg = <0xd4017000 0x30>;
+				reg-shift = <2>;
+				interrupts = <GIC_SPI 27 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
+			uart2: serial@d4018000 {
+				compatible = "mrvl,mmp-uart";
+				reg = <0xd4018000 0x30>;
+				reg-shift = <2>;
+				interrupts = <GIC_SPI 28 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+		};
+	};
+};

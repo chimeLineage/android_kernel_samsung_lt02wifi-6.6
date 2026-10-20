@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/*
+ * Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210, "lt02wifi"), Marvell PXA986.
+ *
+ * First bring-up stage: this kernel is kexec'ed from the vendor 3.4
+ * kernel, which leaves the panel lit, the APB timer clocked and the L2
+ * cache disabled. Memory layout from the vendor reservations
+ * (arch/arm/mach-mmp/pxa988.c pxa988_reserve() and the bootloader
+ * command line "disp_start_addr=0x17000000"); the vendor kernel reports
+ * "Memory: 95MB 239MB 648MB = 982MB total" around these holes.
+ */
+
+/dts-v1/;
+#include "pxa988.dtsi"
+
+/ {
+	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
+	compatible = "samsung,lt02wifi", "marvell,pxa988";
+
+	chosen {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+		bootargs = "console=tty0 loglevel=7 nosmp rdinit=/init";
+
+		/*
+		 * The panel keeps scanning the vendor kernel's framebuffer
+		 * (1024x600, 32 bpp, 4096 byte lines; pxa168fb "di->bpp 24"
+		 * is the DSI link, the buffer is 4 bytes per pixel). The
+		 * channel order is a guess until the fbinfo dump settles it.
+		 */
+		framebuffer0: framebuffer@17000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x17000000 (1024 * 600 * 4)>;
+			width = <1024>;
+			height = <600>;
+			stride = <(1024 * 4)>;
+			format = "a8b8g8r8";
+		};
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		/* vendor pxa988_reserve_cpmem(): communication processor */
+		cp@6000000 {
+			reg = <0x06000000 0x02000000>;
+			no-map;
+		};
+
+		/* vendor pxa988_reserve_pmmem(): low power and reset handler */
+		pm@8000000 {
+			reg = <0x08000000 0x00100000>;
+			no-map;
+		};
+
+		/*
+		 * The vendor RAM console (pxa988_ram_console_init(): 1 MiB at
+		 * 0x08100000, ECC on with 128 byte blocks and 16 byte parity,
+		 * the persistent_ram defaults). ramoops writes the same
+		 * layout, so after a watchdog reset the vendor kernel shows
+		 * this kernel's log in /proc/last_kmsg.
+		 */
+		ramoops@8100000 {
+			compatible = "ramoops";
+			reg = <0x08100000 0x00100000>;
+			record-size = <0>;
+			console-size = <0x00100000>;
+			ecc-size = <16>;
+			mem-type = <1>;
+			no-map;
+		};
+
+		/* vendor pxa988_reserve_fb_mem(): DEFAULT_FB_SIZE, MiB aligned */
+		framebuffer@17000000 {
+			reg = <0x17000000 0x00800000>;
+			no-map;
+		};
+	};
+};

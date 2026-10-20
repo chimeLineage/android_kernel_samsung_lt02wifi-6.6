@@ -56,6 +56,20 @@ config MACH_MMP3_DT
 	  with Marvell MMP3 processor, also known as PXA2128 or
 	  Armada 620.
 
+config MACH_PXA988_DT
+	bool "Support PXA988/PXA986 (Cortex-A9) platforms"
+	depends on ARCH_MULTI_V7
+	select ARM_GIC
+	select HAVE_ARM_SCU if SMP
+	select HAVE_ARM_TWD if SMP
+	select CACHE_L2X0
+	select PINCTRL
+	select PINCTRL_SINGLE
+	help
+	  Say 'Y' here if you want to include support for platforms
+	  with the Marvell PXA988 or PXA986 processor (dual Cortex-A9),
+	  such as the Samsung Galaxy Tab 3 7.0 (SM-T210).
+
 endmenu
 
 config CPU_PXA168
