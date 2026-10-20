@@ -72,6 +72,13 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
 - Nothing is disabled for being unused: APB clocks have no `is_enabled`,
   the gates are `CLK_IGNORE_UNUSED`. The bootloader's state stays until a
   driver takes the clock.
+- The driver ends with `pxa988-clk: 21 clocks registered` in the log (the
+  21 IDs of the table above); a smaller number comes with a
+  `failed to register` line naming the clock.
+- The timer clock is enabled from `time_init()`, before
+  `calibrate_delay()`: the 10 us steps of the enable sequence are much
+  shorter there. The vendor `pxa988_timer_init()` writes the register
+  with no delay at all (pxa988.c:565-567).
 
 ## Consumers, for the nodes still to write
 

@@ -330,6 +330,7 @@ static void __init pxa988_axi_periph_clk_init(struct pxa988_clk_unit *pxa_unit)
 static void __init pxa988_clk_init(struct device_node *np)
 {
 	struct pxa988_clk_unit *pxa_unit;
+	int i, n;
 
 	pxa_unit = kzalloc(sizeof(*pxa_unit), GFP_KERNEL);
 	if (!pxa_unit)
@@ -369,6 +370,12 @@ static void __init pxa988_clk_init(struct device_node *np)
 				     ARRAY_SIZE(fixed_rate_clks));
 	pxa988_apb_periph_clk_init(pxa_unit);
 	pxa988_axi_periph_clk_init(pxa_unit);
+
+	/* 21 when every clock with an ID registered (lt02/CLOCKS.md) */
+	for (i = 0, n = 0; i < NR_CLKS; i++)
+		if (pxa_unit->unit.clk_table[i])
+			n++;
+	pr_info("pxa988-clk: %d clocks registered\n", n);
 	return;
 
 unmap_apbcp_region:
