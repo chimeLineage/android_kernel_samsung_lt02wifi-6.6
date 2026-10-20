@@ -6,9 +6,11 @@
  * press the keys. With the boot guard armed, that reset boots TWRP and the
  * log of the run is in its /proc/last_kmsg.
  *
- * The CP_TIMERS2 watchdog (the one the kernel restart uses) counts a clock
- * whose rate the vendor code does not say, so it is measured first: counting
- * with the reset off for 250 ms of CLOCK_MONOTONIC. Then the match is set to
+ * The CP_TIMERS2 watchdog (the one the kernel restart uses) counts only once
+ * its hardware reset is released, MPMU_APRR bit 4 (WDTR), which the vendor
+ * restart sets (reset.c:380); read on TWRP, it then counts 256 ticks/s. The
+ * rate is still measured here before arming: counting with the reset off for
+ * 250 ms of CLOCK_MONOTONIC. Then the match is set to
  * WDT_S seconds of that rate (or the 16-bit counter's limit), the reset is
  * turned on, and the busy loop clears the counter several times a second.
  * WDT_S is longer than the kernel's soft lockup threshold (20 s), so a kernel
@@ -138,6 +140,8 @@ static void emit(long kmsg, long cons, const char *line)
 /* The watchdog: vendor addr-map.h, regs-mpmu.h:50 and cp_load/watchdog.h */
 #define MPMU_PHYS		0xd4050000
 #define MPMU_WDTPCR		0x200
+#define MPMU_APRR		0x1020
+#define MPMU_APRR_WDTR		0x10
 #define CP_TIMERS2_PHYS		0xd4080000
 #define TMR_WMER		0x64	/* bit 0 counts, bit 1 resets on match */
 #define TMR_WMR			0x68
@@ -302,7 +306,7 @@ static volatile unsigned char *wdt_arm(long kmsg, long cons, long mem)
 	unsigned int pos;
 	long n;
 
-	n = sys6(NR_mmap2, 0, 4096, PROT_RW, MAP_SHARED, mem, MPMU_PHYS >> 12);
+	n = sys6(NR_mmap2, 0, 8192, PROT_RW, MAP_SHARED, mem, MPMU_PHYS >> 12);
 	mpmu = n > -4096L && n < 0 ? 0 : (volatile unsigned char *)n;
 	n = sys6(NR_mmap2, 0, 4096, PROT_RW, MAP_SHARED, mem, CP_TIMERS2_PHYS >> 12);
 	wdt = n > -4096L && n < 0 ? 0 : (volatile unsigned char *)n;
@@ -315,6 +319,7 @@ static volatile unsigned char *wdt_arm(long kmsg, long cons, long mem)
 	rd(mpmu, MPMU_WDTPCR);
 	wr(mpmu, MPMU_WDTPCR, 0x3);
 	rd(mpmu, MPMU_WDTPCR);
+	wr(mpmu, MPMU_APRR, rd(mpmu, MPMU_APRR) | MPMU_APRR_WDTR);
 	wdt_wr(wdt, TMR_WMER, WDT_COUNT);
 	wdt_wr(wdt, TMR_WCR, 1);
 	t0 = now_ms();
