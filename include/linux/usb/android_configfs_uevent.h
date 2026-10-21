@@ -18,6 +18,8 @@ struct android_uevent_opts {
 	bool sw_connected;
 	struct work_struct work;
 	struct ida function_ida;
+	/* held while a host has the gadget configured */
+	struct wakeup_source *ws;
 };
 
 /**

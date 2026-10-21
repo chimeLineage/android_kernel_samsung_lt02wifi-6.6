@@ -7,6 +7,7 @@
 #include <linux/device/class.h>
 #include <linux/err.h>
 #include <linux/kdev_t.h>
+#include <linux/pm_wakeup.h>
 #include <linux/spinlock.h>
 #include <trace/hooks/usb.h>
 
@@ -178,6 +179,15 @@ int android_device_create(struct android_uevent_opts *opts)
 	dev = device_create(&android_usb_class, NULL, MKDEV(0, 0),
 			       opts, "android%d", opts->device_id);
 
+	/*
+	 * While a host has the gadget configured the system stays awake, the
+	 * otg-wakelock of the Android kernels before (VBUS with a host, not a
+	 * charger). Otherwise every suspend attempt disconnects the gadget, the
+	 * disconnect and the reconnect are uevents that abort the next attempt,
+	 * and adb drops at each one (SM-T210, 21/10).
+	 */
+	opts->ws = IS_ERR(dev) ? NULL : wakeup_source_register(dev, "android_usb");
+
 	spin_lock_irqsave(&opts_lock, flags);
 	if (IS_ERR(dev)) {
 		ida_free(&android_ida, opts->device_id);
@@ -185,6 +195,8 @@ int android_device_create(struct android_uevent_opts *opts)
 		spin_unlock_irqrestore(&opts_lock, flags);
 		return PTR_ERR(dev);
 	}
+	if (!opts->ws)
+		dev_err(dev, "no wakeup source: a configured gadget will not keep the system awake\n");
 	opts->dev = dev;
 	ida_init(&opts->function_ida);
 	if (!android_opts)
@@ -226,6 +238,8 @@ void android_device_destroy(struct android_uevent_opts *opts)
 	ida_destroy(&opts->function_ida);
 	device_destroy(dev->class, dev->devt);
 	spin_unlock_irqrestore(&opts_lock, flags);
+	wakeup_source_unregister(opts->ws);
+	opts->ws = NULL;
 }
 
 void __android_set_connected(struct android_uevent_opts *opts,
@@ -246,6 +260,8 @@ void __android_set_connected(struct android_uevent_opts *opts,
 	// Don't send the uevent if connected state is not changed
 	if (opts->connected != connected) {
 		opts->connected = connected;
+		if (!connected && opts->ws)
+			__pm_relax(opts->ws);
 		schedule_work(&opts->work);
 	}
 	spin_unlock_irqrestore(&opts_lock, flags);
@@ -269,6 +285,12 @@ void __android_set_configured(struct android_uevent_opts *opts,
 	// Don't send the uevent if configure state is not changed
 	if (opts->configured != configured) {
 		opts->configured = configured;
+		if (opts->ws) {
+			if (configured)
+				__pm_stay_awake(opts->ws);
+			else
+				__pm_relax(opts->ws);
+		}
 		schedule_work(&opts->work);
 	}
 	spin_unlock_irqrestore(&opts_lock, flags);
