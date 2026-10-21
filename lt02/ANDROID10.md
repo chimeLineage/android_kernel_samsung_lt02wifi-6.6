@@ -46,12 +46,42 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   read on the tablet: `readlink /sys/block/mmcblk0` on a D7 or later stage settles it). It also makes
   `/dev/block/by-name/<partition>` for a device in `androidboot.boot_devices` (`devices.cpp:361-372`).
   So the 17.1 fstab paths do not exist on U1; the way out is `androidboot.boot_devices=` with that path
-  in the DT bootargs and an fstab for the 6.6 with `/dev/block/by-name/` (a 17.1 device tree change).
+  in the DT bootargs and an fstab for the 6.6 with `/dev/block/by-name/`. The fstab is read twice: the
+  ramdisk copy by the first stage init, which mounts `/system` (`first_stage_mount`) and pivots into it,
+  and the copy at the root of the system image by the second stage (`mount_all /fstab.pxa988`,
+  `rootdir/init.pxa988.rc:76`) for `/cache`, `/data` and `/efs`. `lt02/tools/ramdisk-u1.py` rewrites the
+  ramdisk copy (test: `lt02/tools/test-ramdisk-u1.sh`); the system copy stays as the 3.4 needs it, so on
+  the first U1 boots the second stage skips those three mounts ("Skipping ... during mount_all" after
+  the 20 s `wait`) and the boot runs on without `/data`. Mounting them on both kernels needs paths the
+  3.4 makes too: `/dev/block/mmcblk0pN` (the partition table is the same on both, D7) in the system
+  fstab, a 17.1 change.
+- **Discard on the eMMC**: the 17.1 `/data` mounts with `discard`. The vendor 3.4 had erase on for every
+  SDHCI host (`drivers/mmc/host/sdhci.c:3227`, `MMC_CAP_ERASE`) and its only quirk for this chip,
+  `M8G1WA`, is `MMC_QUIRK_MOVINAND_TLC` (`drivers/mmc/card/block.c:1956`), which serialises requests
+  for speed and touches no erase. So the chip has taken the 17.1's trims for its whole life on the 3.4,
+  and the 6.6 picks the same command (discard, else trim, else erase) for the same request.
 - **Boot ramdisk**: whatever the boot.img header says, the Sbl leaves the ramdisk at 0x01100000 and
   passes `initrd=0x01100000,1m`, so the 6.6 reads 1 MiB (the vendor 3.4 read 5 MiB through its own
   `CONFIG_CMDLINE_INITRD_SIZE_OVERRIDE`, `arch/arm/Kconfig:2088` of the 3.4). The 17.1 #13 ramdisk is
   771358 bytes (0.74 MiB), so it fits; `lt02/bootimg.sh RAMDISK=` pads it to the 1 MiB and refuses one
   over it. `lt02/build.sh` fails a ramdisk stage whose kernel image would end past 0x01100000.
+- **Coming back to TWRP with nobody at the keys**: the D stages had a watchdog in their own init; with
+  the Android init nothing arms one. `lt02_bootguard.deadline=<s>` makes the boot guard start the
+  CP_TIMERS2 watchdog at its probe and stop it only when the boot disarms the guard, which the 17.1
+  does at `sys.boot_completed=1` (`device/samsung/lt02wifi/configs/debug/bootlog.rc:24-25`). A
+  userspace that hangs or loops resets into TWRP at the deadline; a kernel hang that stops the timer
+  interrupt, within 60 s. A fatal error of the 17.1 init reboots to "bootloader"
+  (`system/core/init/reboot_utils.cpp:36`), which the guard also sends to the recovery. The Android
+  arguments go in through the DT bootargs, since the Sbl ignores the boot.img command line:
+  ```
+  python3 -I lt02/tools/ramdisk-u1.py ~/Arquivo/Android/lt02wifi/boot17/b13/boot.img <stage dir>/ramdisk-u1.gz
+  RAMDISK=<stage dir>/ramdisk-u1.gz EXTRA_BOOTARGS="androidboot.hardware=pxa988 \
+    androidboot.selinux=permissive androidboot.boot_devices=soc/d4200000.axi/d4281000.mmc \
+    printk.devkmsg=on log_buf_len=1M lt02_bootguard.deadline=300" lt02/bootimg.sh <stage dir>
+  ```
+  `androidboot.hardware` picks `/fstab.pxa988` and `init.pxa988.rc`, `androidboot.selinux=permissive`
+  is what the 3.4 had in its `CONFIG_CMDLINE`, `printk.devkmsg=on` keeps the init's lines in the log
+  that ramoops leaves for TWRP's `/proc/last_kmsg`, and `log_buf_len=1M` matches the ramoops console.
 
 ## The recommended options that matter here, and what U1 does with them
 
