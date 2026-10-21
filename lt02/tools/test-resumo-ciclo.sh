@@ -1,8 +1,9 @@
 #!/bin/bash
 # Gate test of lt02/tools/resumo-ciclo.py on logs shaped like the tablet's
 # last_kmsg: a complete run with the guard armed, a run that stopped, a boot
-# with no loop line, warnings counted (the lockdep banner is not one), and a
-# guard armed with only two markers taken as not armed.
+# with no loop line, warnings counted (the lockdep banner is not one), a guard
+# armed with only two markers taken as not armed; and U1 runs of the 17.1 init:
+# the deadline reached, the init's fatal reboot, a completed boot, a panic.
 # usage: lt02/tools/test-resumo-ciclo.sh
 set -u
 K=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,5 +32,30 @@ printf '%s\n' '[    0.4] lt02_bootguard: armed (PMIC 0xEF=0x03, RTC_BR0=0x726563
     '[   12.1] BUG: sleeping function called from invalid context' \
     '[   40.0] watchdog: BUG: soft lockup - CPU#0 stuck for 22s!' > "$T/avisos"
 confere "tres avisos, guarda com dois marcadores nao conta" "parou,299487,1,3,nao" "$T/avisos"
+
+# U1: the Android init of the 17.1, no loop lines
+G2='[    1.200000] lt02_bootguard: armed (PMIC 0xEF=0x03 0xEA=0x20, RTC_BR0=0x7265636f)'
+I1='[    2.500000] init: init first stage started!'
+SR="[    4.100000] init: Switching root to '/system'"
+I2='[    6.300000] init: init second stage started!'
+ZY="[   21.000000] init: starting service 'zygote'..."
+printf '%s\n' "$G2" '[    1.300000] lt02_bootguard: boot deadline 300 s: the watchdog resets into the recovery unless the boot disarms' \
+    "$I1" "$SR" "$I2" "$ZY" \
+    '[  250.000000] lt02_bootguard: boot deadline: 51 s left, the watchdog resets then unless the boot disarms' \
+    '[  290.123456] init: Service '"'"'zygote'"'"' (pid 300) exited with status 1' > "$T/u1prazo"
+confere "U1: zygote, o prazo venceu" "zygote/prazo,290123,5,0,armada" "$T/u1prazo"
+
+printf '%s\n' "$G2" "$I1" '[    9.000000] init: Waiting for /dev/block/by-name/SYSTEM' \
+    "[   12.000000] reboot: Restarting system with command 'bootloader'" > "$T/u1fatal"
+confere "U1: primeiro estagio sem o /system, erro fatal do init" "init1/reboot_bootloader,12000,2,0,armada" "$T/u1fatal"
+
+printf '%s\n' "$G2" "$I1" "$SR" "$I2" "$ZY" \
+    '[  200.000000] lt02_bootguard: disarmed (PMIC 0xEF=0x02 0xEA=0x10, RTC_BR0=0x00000000)' \
+    '[  200.000100] lt02_bootguard: boot deadline stopped 199 s after it started' > "$T/u1completo"
+confere "U1: boot completo desarma a guarda" "desarmada/teclas,200000,4,0,armada" "$T/u1completo"
+
+printf '%s\n' "$G2" "$I1" "$SR" '[    5.000000] init: Loading SELinux policy' \
+    '[    5.500000] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000100' > "$T/u1panic"
+confere "U1: panic no meio" "system/panic,5500,3,0,armada" "$T/u1panic"
 
 [ $falhas = 0 ] && echo PASSOU || { echo "FALHOU ($falhas)"; exit 1; }
