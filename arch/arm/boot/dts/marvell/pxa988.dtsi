@@ -131,6 +131,44 @@
 			reg = <0xd4000000 0x00200000>;
 			ranges;
 
+			/*
+			 * Pad control, one MFPR per pad (vendor pxa988.c:66-69: GPIO0-54
+			 * from 0x0dc, GPIO67-98 from 0x1b8): AF in bits 0-2, pull select,
+			 * up and down enables in bits 15, 14, 13 (plat-pxa mfp.h)
+			 */
+			pinctrl: pinctrl@d401e000 {
+				compatible = "pinctrl-single";
+				reg = <0xd401e000 0x330>;
+				#pinctrl-cells = <1>;
+				pinctrl-single,register-width = <32>;
+				pinctrl-single,function-mask = <0xffff>;
+			};
+
+			/* GPIO, PXA910 type: 128 lines (vendor IRQ_PXA988_GPIO_AP) */
+			gpio: gpio@d4019000 {
+				compatible = "marvell,mmp-gpio";
+				reg = <0xd4019000 0x1000>;
+				interrupts = <GIC_SPI 49 IRQ_TYPE_LEVEL_HIGH>;
+				interrupt-names = "gpio_mux";
+				clocks = <&soc_clocks PXA988_CLK_GPIO>;
+				gpio-controller;
+				#gpio-cells = <2>;
+				interrupt-controller;
+				#interrupt-cells = <2>;
+				status = "disabled";
+			};
+
+			/* TWSI1, vendor pxa988.c:838 (IRQ_PXA988_I2C1) */
+			i2c1: i2c@d4010800 {
+				compatible = "mrvl,mmp-twsi";
+				reg = <0xd4010800 0x40>;
+				interrupts = <GIC_SPI 33 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_I2C1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+
 			/* TIMERS1, AP timer 1 (vendor IRQ_PXA988_AP_TIMER1) */
 			timer@d4014000 {
 				compatible = "mrvl,mmp-timer";

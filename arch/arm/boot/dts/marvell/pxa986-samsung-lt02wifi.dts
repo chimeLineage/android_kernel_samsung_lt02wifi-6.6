@@ -15,6 +15,9 @@
 
 /dts-v1/;
 #include "pxa988.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 
 / {
 	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
@@ -95,6 +98,48 @@
 			no-map;
 		};
 	};
+
+	/*
+	 * The LDO of the touch controller, switched by GPIO96 from board R0.1
+	 * (vendor TSP_LDO_ON_LT02_R0_1, board-lt02.c:1582, bt532_ts_init())
+	 */
+	tsp_ldo: regulator-tsp-ldo {
+		compatible = "regulator-fixed";
+		regulator-name = "tsp_ldo";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio 96 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* vendor lt02_gpio_keys (board-lt02.c:2339-2370), 30 ms debounce */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&home_key_pins>;
+
+		key-volume-up {
+			label = "volup_key";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpio 0 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+		};
+
+		key-volume-down {
+			label = "voldown_key";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+		};
+
+		key-home {
+			label = "home_key";
+			linux,code = <KEY_HOMEPAGE>;
+			gpios = <&gpio 13 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
 };
 
 /*
@@ -130,6 +175,42 @@
 /* the GC1000 for etnaviv: Mesa in the 17.1 userspace (lt02/ANDROID10.md) */
 &gpu {
 	status = "okay";
+};
+
+/*
+ * GPIO13 (home key) gets the pull-up of the vendor table (GPIO013_GPIO_13
+ * MFP_PULL_HIGH, lt02/pins-r0_3.md); the bootloader leaves its MFPR at
+ * 0x1000, no pull (read on 6.6). The touch and I2C1 pads already hold the
+ * vendor setup: GPIO94 0xd2c8 with pull-up, GPIO87/88 AF5.
+ */
+&pinctrl {
+	home_key_pins: home-key-pins {
+		pinctrl-single,pins = <0x110 0xd000>;	/* MFPR GPIO13: AF0, pull-up */
+	};
+};
+
+&gpio {
+	status = "okay";
+};
+
+/*
+ * I2C1 (vendor CI2C2, twsi1): the Zinitix BT532 touch from board R0.3
+ * (lt02_i2c2_r03_info, board-lt02.c:1697-1711) and the LVDS bridge at 0x64,
+ * which the bootloader programs and nothing here touches.
+ */
+&i2c1 {
+	status = "okay";
+
+	touchscreen@20 {
+		compatible = "zinitix,bt532";
+		reg = <0x20>;
+		interrupt-parent = <&gpio>;
+		interrupts = <94 IRQ_TYPE_EDGE_FALLING>;
+		vdd-supply = <&tsp_ldo>;
+		/* bt532_ts_pdata: x_resolution 599, y_resolution 1023 */
+		touchscreen-size-x = <600>;
+		touchscreen-size-y = <1024>;
+	};
 };
 
 &usb {
