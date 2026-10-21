@@ -634,7 +634,7 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	struct drm_encoder *encoder;
 	struct drm_connector *connector;
 	unsigned long max_width, max_height;
-	size_t nformats;
+	size_t nformats, i, n;
 	int ret;
 
 	sdev = devm_drm_dev_alloc(&pdev->dev, drv, struct simpledrm_device, dev);
@@ -792,6 +792,18 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 
 	nformats = drm_fb_build_fourcc_list(dev, &format->format, 1,
 					    sdev->formats, ARRAY_SIZE(sdev->formats));
+
+	/*
+	 * The alpha variants of what the plane takes, which drm_fb_blit()
+	 * shows with the alpha channel ignored: Android's compositor and
+	 * clients render to RGBA_8888 and BGRA_8888 (ABGR8888, ARGB8888).
+	 */
+	for (i = 0, n = nformats; i < n && nformats < ARRAY_SIZE(sdev->formats); i++) {
+		if (sdev->formats[i] == DRM_FORMAT_XRGB8888)
+			sdev->formats[nformats++] = DRM_FORMAT_ARGB8888;
+		else if (sdev->formats[i] == DRM_FORMAT_XBGR8888)
+			sdev->formats[nformats++] = DRM_FORMAT_ABGR8888;
+	}
 
 	primary_plane = &sdev->primary_plane;
 	ret = drm_universal_plane_init(dev, primary_plane, 0, &simpledrm_primary_plane_funcs,

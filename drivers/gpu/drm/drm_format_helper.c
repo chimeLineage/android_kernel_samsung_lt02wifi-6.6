@@ -869,6 +869,8 @@ void drm_fb_xrgb8888_to_gray8(struct iosys_map *dst, const unsigned int *dst_pit
 }
 EXPORT_SYMBOL(drm_fb_xrgb8888_to_gray8);
 
+static uint32_t drm_fb_nonalpha_fourcc(uint32_t fourcc);
+
 /**
  * drm_fb_blit - Copy parts of a framebuffer to display memory
  * @dst:	Array of display-memory addresses to copy to
@@ -899,6 +901,14 @@ int drm_fb_blit(struct iosys_map *dst, const unsigned int *dst_pitch, uint32_t d
 		const struct drm_rect *clip)
 {
 	uint32_t fb_format = fb->format->format;
+
+	/*
+	 * On a screen without alpha the source's alpha channel is padding: an
+	 * ARGB8888 framebuffer converts as XRGB8888 does, an ABGR8888 one copies
+	 * onto XBGR8888 as is (Android composes in alpha formats).
+	 */
+	if (drm_fb_nonalpha_fourcc(dst_format) == dst_format)
+		fb_format = drm_fb_nonalpha_fourcc(fb_format);
 
 	if (fb_format == dst_format) {
 		drm_fb_memcpy(dst, dst_pitch, src, fb, clip);
