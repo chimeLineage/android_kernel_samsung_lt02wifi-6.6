@@ -72,16 +72,11 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   userspace that hangs or loops resets into TWRP at the deadline; a kernel hang that stops the timer
   interrupt, within 60 s. A fatal error of the 17.1 init reboots to "bootloader"
   (`system/core/init/reboot_utils.cpp:36`), which the guard also sends to the recovery. The Android
-  arguments go in through the DT bootargs, since the Sbl ignores the boot.img command line:
-  ```
-  python3 -I lt02/tools/ramdisk-u1.py ~/Arquivo/Android/lt02wifi/boot17/b13/boot.img <stage dir>/ramdisk-u1.gz
-  RAMDISK=<stage dir>/ramdisk-u1.gz EXTRA_BOOTARGS="androidboot.hardware=pxa988 \
-    androidboot.selinux=permissive androidboot.boot_devices=soc/d4200000.axi/d4281000.mmc \
-    printk.devkmsg=on log_buf_len=1M lt02_bootguard.deadline=300" lt02/bootimg.sh <stage dir>
-  ```
-  `androidboot.hardware` picks `/fstab.pxa988` and `init.pxa988.rc`, `androidboot.selinux=permissive`
-  is what the 3.4 had in its `CONFIG_CMDLINE`, `printk.devkmsg=on` keeps the init's lines in the log
-  that ramoops leaves for TWRP's `/proc/last_kmsg`, and `log_buf_len=1M` matches the ramoops console.
+  arguments go in through the DT bootargs, since the Sbl ignores the boot.img command line;
+  `lt02/tools/pack-u1.sh <u1 output dir> [deadline]` makes the ramdisk and packs them, each argument
+  explained in its header. `androidboot.lt02_kernel=6.6` turns on the 17.1's `kernel66.rc` (adb over
+  configfs on `ci_hdrc.0`), and while the guard is armed any restart lands in TWRP, so a userspace
+  that reboots by itself cannot loop through fresh deadlines.
 
 ## The recommended options that matter here, and what U1 does with them
 
