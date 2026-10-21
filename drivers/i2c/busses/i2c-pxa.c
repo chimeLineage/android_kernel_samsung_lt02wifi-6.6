@@ -622,6 +622,28 @@ static void i2c_pxa_unit_idle(struct pxa_i2c *i2c)
 		writel(readl(_ICR(i2c)) & ~ICR_IUE, _ICR(i2c));
 }
 
+/*
+ * Before a try on such a bus: a slave left in the middle of a byte it was
+ * sending (the SM-T210's touchscreen, 21/10) holds SDA low, and no START gets
+ * through until clocks finish its byte. The bus recovery clocks it out, as
+ * the vendor's i2c_pxa_bus_reset() does with the same pads as GPIOs.
+ */
+static void i2c_pxa_unstick(struct pxa_i2c *i2c, u16 addr)
+{
+	if (!i2c->unit_off_idle || readl(_IBMR(i2c)) & IBMR_SDAS)
+		return;
+	if (!i2c->adap.bus_recovery_info) {
+		dev_err_ratelimited(&i2c->adap.dev,
+				    "SDA held low before a transfer to 0x%02x, and no bus recovery set up\n",
+				    addr);
+		return;
+	}
+	dev_warn_ratelimited(&i2c->adap.dev,
+			     "SDA held low before a transfer to 0x%02x, clocking the slave out\n",
+			     addr);
+	i2c_recover_bus(&i2c->adap);
+}
+
 
 #ifdef CONFIG_I2C_PXA_SLAVE
 /*
@@ -1145,6 +1167,16 @@ static int i2c_pxa_internal_xfer(struct pxa_i2c *i2c,
 
 		if (i2c_debug)
 			dev_dbg(&i2c->adap.dev, "Retrying transmission\n");
+		/*
+		 * What hangs a unit that is off when idle does not clear on
+		 * its own, and every try would wait out the timeout again: the
+		 * vendor resets the unit after each failed try, and so does this.
+		 */
+		/* the reset's abort spins while SDA is low: unstick first */
+		if (i2c->unit_off_idle) {
+			i2c_pxa_unstick(i2c, msgs[0].addr);
+			i2c_pxa_reset(i2c);
+		}
 		udelay(100);
 	}
 	if (ret != NO_SLAVE)
@@ -1165,6 +1197,7 @@ static int i2c_pxa_xfer(struct i2c_adapter *adap,
 		i2c_pxa_reset(i2c);
 		i2c->reset_before_xfer = false;
 	} else if (i2c->unit_off_idle) {
+		i2c_pxa_unstick(i2c, msgs[0].addr);
 		i2c_pxa_enable(i2c);
 	}
 
@@ -1265,10 +1298,12 @@ static int i2c_pxa_pio_xfer(struct i2c_adapter *adap,
 	  this here as we can then avoid worrying about resuming the
 	  controller before its users. Disabled is its idle state
 	  with mrvl,i2c-unit-off-idle, which resume resets anyway. */
-	if (i2c->unit_off_idle)
+	if (i2c->unit_off_idle) {
+		i2c_pxa_unstick(i2c, msgs[0].addr);
 		i2c_pxa_enable(i2c);
-	else if (!(readl(_ICR(i2c)) & ICR_IUE))
+	} else if (!(readl(_ICR(i2c)) & ICR_IUE)) {
 		i2c_pxa_reset(i2c);
+	}
 
 	ret = i2c_pxa_internal_xfer(i2c, msgs, num, i2c_pxa_do_pio_xfer);
 	i2c_pxa_unit_idle(i2c);

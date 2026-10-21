@@ -55,7 +55,8 @@ properties:
       the Marvell vendor driver does. For a bus where a device's supply is
       switched while the bus is idle: an enabled unit takes the edges of that
       power step on SCL and SDA for another master's START, and its next START
-      then waits for a STOP that never comes. Not with slave mode.
+      then waits for a STOP that never comes. A failed try resets the unit
+      before the next. Not with slave mode.
 
 unevaluatedProperties: false
 
