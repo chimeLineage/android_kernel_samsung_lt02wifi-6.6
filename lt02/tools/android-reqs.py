@@ -20,6 +20,22 @@ import xml.etree.ElementTree as ET
 MOVED = {
     'ANDROID': ('removed', 'nothing: the binder options depend on nothing',
                 'drivers/android/Kconfig:2 (menu "Android", no config ANDROID)'),
+    'BACKLIGHT_LCD_SUPPORT': ('removed', 'BACKLIGHT_CLASS_DEVICE with no menu above it',
+                              'drivers/video/backlight/Kconfig:136'),
+    'EXT4_ENCRYPTION': ('renamed', 'FS_ENCRYPTION (fscrypt, shared by ext4 and f2fs)', 'fs/crypto/Kconfig:2'),
+    'F2FS_FS_ENCRYPTION': ('renamed', 'FS_ENCRYPTION', 'fs/crypto/Kconfig:2'),
+    'ION': ('removed', 'DMA-BUF heaps (DMABUF_HEAPS, DMABUF_HEAPS_SYSTEM): the 17.1 gralloc and codecs that '
+                       'allocate from /dev/ion need them instead',
+            'drivers/dma-buf/Kconfig:68, drivers/dma-buf/heaps/Kconfig:11'),
+    'REFCOUNT_FULL': ('removed', 'refcount_t always saturates and warns (the full checks are the only ones)',
+                      'lib/refcount.c:13'),
+    'SCHED_TUNE': ('removed', 'UCLAMP_TASK (the 17.1 cgroups.json still names a schedtune controller)',
+                   'init/Kconfig:812'),
+    'SDCARD_FS': ('removed', 'nothing in the ACK 6.6: the 17.1 sdcard daemon has no FUSE path left, so '
+                             'emulated storage needs sdcardfs ported or a newer userspace',
+                  'fs/ (no sdcardfs), lineage-17.1 system/core/sdcard/sdcard.cpp:86'),
+    'TABLET_USB_GTCO': ('removed', 'the gtco driver is gone; HID ignores those tablets',
+                        'drivers/hid/hid-quirks.c:752 (hid_ignore_list)'),
     'ARM_CRYPTO': ('removed', 'the arm crypto options are in a plain menu',
                    'arch/arm/crypto/Kconfig:3'),
     'DEVKMEM': ('removed', '/dev/kmem is gone (Android asks for n: met)',
