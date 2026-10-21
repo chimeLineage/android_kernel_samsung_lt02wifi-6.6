@@ -140,6 +140,21 @@
 			wakeup-source;
 		};
 	};
+
+	/*
+	 * The STC3115 fuel gauge's bus, bit-banged on GPIO52 (SDA) and GPIO51
+	 * (SCL) at 3 us a half period, as the vendor's lt02_gpio_i2c6_device
+	 * (board-lt02-battery.c:847-861); the pads stay in their GPIO function
+	 * (MFPR 0x1000, GPIO051_GPIO_51 in lt02_r0_3_pins).
+	 */
+	i2c-fuelgauge {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpio 52 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio 51 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <3>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
 };
 
 /*
