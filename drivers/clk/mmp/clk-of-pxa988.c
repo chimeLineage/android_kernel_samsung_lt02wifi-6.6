@@ -51,6 +51,7 @@
 #define APMU_SDH1		0x058
 #define APMU_SDH2		0x0e0
 #define APMU_USB		0x05c	/* regs-apmu.h:40 */
+#define APMU_GC			0x0cc	/* regs-apmu.h:48 */
 
 /* APB clock control bits (regs-apbc.h:156-163) */
 #define APBC_APBCLK		BIT(0)
@@ -74,7 +75,19 @@
 #define USB_AXI_RST		BIT(0)
 #define USB_AXICLK_EN		BIT(3)
 
-#define NR_CLKS			(PXA988_CLK_USB + 1)
+/* GPU clock control (clock-pxa988.c:1486-1500) */
+#define GC_ACLK_EN		BIT(3)
+#define GC_FCLK_EN		(BIT(4) | BIT(5))	/* function and AHB register clocks */
+#define GC_FCLK_SEL_SHIFT	6
+#define GC_FCLK_DIV_SHIFT	12
+#define GC_FCLK_REQ_BIT		15
+#define GC_ACLK_SEL_SHIFT	20
+#define GC_ACLK_DIV_SHIFT	17
+#define GC_ACLK_REQ_BIT		16
+#define GC_SEL_WIDTH		2
+#define GC_DIV_WIDTH		3
+
+#define NR_CLKS			(PXA988_CLK_GC_BUS + 1)
 
 struct pxa988_clk_unit {
 	struct mmp_clk_unit unit;
@@ -297,6 +310,68 @@ static void __init pxa988_sdh_select(void __iomem *reg,
 		c->name, old_sel, old_div + 1, c->sel, c->div + 1);
 }
 
+static DEFINE_SPINLOCK(gc_lock);
+
+/* periph_mux_sel (clock-pxa988.c:1130-1135): 2 and 3 are PLL2, not modelled */
+static const char * const gc_parent_names[] = {"pll1_416", "pll1_624"};
+
+struct pxa988_gc_clk {
+	unsigned int id;
+	const char *name;
+	const char *mix_name;
+	u8 sel_shift;
+	u8 div_shift;
+	u8 fc_bit;
+	u32 enable;
+};
+
+/*
+ * The GPU function clock ("GCCLK", clock-pxa988.c:1829) and its AXI bus
+ * clock ("GC_ACLK", :1614), both in APMU_GC. gc_clk_enable() and
+ * gc_aclk_enable() set the enable bits; the function clock gate also opens
+ * the AHB register clock. The bootloader leaves source 0 divider 2 on both,
+ * 208 MHz (APMU_GC 0x00021000, read on the tablet, 2026-10-21); the vendor
+ * runs 416/312 MHz, which takes a frequency change while the GPU power island
+ * is on: until then the rates stay as found, read back through the mix.
+ */
+static const struct pxa988_gc_clk gc_clks[] = {
+	{PXA988_CLK_GC, "gc_clk", "gc_mix", GC_FCLK_SEL_SHIFT, GC_FCLK_DIV_SHIFT,
+	 GC_FCLK_REQ_BIT, GC_FCLK_EN},
+	{PXA988_CLK_GC_BUS, "gc_bus_clk", "gc_bus_mix", GC_ACLK_SEL_SHIFT,
+	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN},
+};
+
+static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
+{
+	void __iomem *reg = pxa_unit->apmu_base + APMU_GC;
+	struct mmp_clk_mix_config mix_config = {};
+	struct clk *clk;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(gc_clks); i++) {
+		mix_config.reg_info = (struct mmp_clk_mix_reg_info)
+			DEFINE_MIX_REG_INFO(GC_DIV_WIDTH, gc_clks[i].div_shift,
+					    GC_SEL_WIDTH, gc_clks[i].sel_shift,
+					    gc_clks[i].fc_bit);
+		mix_config.reg_info.reg_clk_ctrl = reg;
+		clk = mmp_clk_register_mix(NULL, gc_clks[i].mix_name, gc_parent_names,
+					   ARRAY_SIZE(gc_parent_names), 0, &mix_config,
+					   &gc_lock);
+		if (IS_ERR_OR_NULL(clk)) {
+			pr_err("pxa988-clk: failed to register %s\n", gc_clks[i].mix_name);
+			continue;
+		}
+		clk = mmp_clk_register_gate(NULL, gc_clks[i].name, gc_clks[i].mix_name,
+					    CLK_SET_RATE_PARENT, reg, gc_clks[i].enable,
+					    gc_clks[i].enable, 0, 0, &gc_lock);
+		if (IS_ERR_OR_NULL(clk)) {
+			pr_err("pxa988-clk: failed to register %s\n", gc_clks[i].name);
+			continue;
+		}
+		mmp_clk_add(&pxa_unit->unit, gc_clks[i].id, clk);
+	}
+}
+
 static void __init pxa988_axi_periph_clk_init(struct pxa988_clk_unit *pxa_unit)
 {
 	struct mmp_clk_unit *unit = &pxa_unit->unit;
@@ -389,8 +464,9 @@ static void __init pxa988_clk_init(struct device_node *np)
 				     ARRAY_SIZE(fixed_rate_clks));
 	pxa988_apb_periph_clk_init(pxa_unit);
 	pxa988_axi_periph_clk_init(pxa_unit);
+	pxa988_gc_clk_init(pxa_unit);
 
-	/* 21 when every clock with an ID registered (lt02/CLOCKS.md) */
+	/* 24 when every clock with an ID registered (lt02/CLOCKS.md) */
 	for (i = 0, n = 0; i < NR_CLKS; i++)
 		if (pxa_unit->unit.clk_table[i])
 			n++;

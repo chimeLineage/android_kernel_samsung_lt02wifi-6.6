@@ -35,5 +35,7 @@
 #define PXA988_CLK_SDH2			42
 #define PXA988_CLK_SDH3			43
 #define PXA988_CLK_USB			44
+#define PXA988_CLK_GC			45	/* GPU core (fclk) */
+#define PXA988_CLK_GC_BUS		46	/* GPU AXI bus (aclk) */
 
 #endif
