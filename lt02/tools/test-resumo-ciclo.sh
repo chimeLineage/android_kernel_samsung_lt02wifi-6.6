@@ -67,4 +67,10 @@ printf '%s\n' "$G2" '[    2.536090] Run /init as init process' \
 confere "U1: init aborta antes do primeiro estagio, reboot so na linha da guarda" \
     "init0/reboot_bootloader,2565,3,0,armada" "$T/u1selinux"
 
+printf '%s\n' "$G2" "$I1" "$SR" "$I2" "$ZY" \
+    '[  133.324347] init: processing action (sys.boot_completed=1) from (/init.rc:810)' \
+    '[  134.000000] lt02_bootguard: disarm refused: lt02_bootguard.hold=1 keeps the guard and its deadline' \
+    '[  250.000000] lt02_bootguard: boot deadline: 50 s left, the watchdog resets then unless the boot disarms' > "$T/u1hold"
+confere "U1: boot completo com hold, o prazo venceu" "boot_completo/prazo,250000,5,0,armada" "$T/u1hold"
+
 [ $falhas = 0 ] && echo PASSOU || { echo "FALHOU ($falhas)"; exit 1; }

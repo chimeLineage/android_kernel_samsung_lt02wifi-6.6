@@ -47,6 +47,10 @@
  * the deadline, or within 60 s of a hang that stops the timer interrupt.
  * Registers from the samsung,watchdog property: the CP_TIMERS2 and MPMU bases.
  *
+ * lt02_bootguard.hold=1 refuses the disarm, for test runs: the deadline then
+ * runs to its end after the boot completed too, so a hang at any point of the
+ * run still lands in TWRP and the run measures the whole deadline.
+ *
  * This binds the PMIC base page (0x30 on the power I2C bus) by itself until
  * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
  */
@@ -95,6 +99,9 @@
 static unsigned int deadline;
 module_param(deadline, uint, 0444);
 MODULE_PARM_DESC(deadline, "seconds (1-3600) the boot gets before the watchdog resets into the recovery; 0: none");
+static bool hold;
+module_param(hold, bool, 0444);
+MODULE_PARM_DESC(hold, "1: refuse the disarm, the deadline runs to its end (test runs)");
 static void __iomem *wdt, *mpmu;
 static bool deadline_running;		/* under bootguard_lock */
 static unsigned long deadline_end;	/* jiffies */
@@ -310,6 +317,10 @@ static int armed_set(const char *buf, const struct kernel_param *kp)
 		return ret;
 	if (on != 0 && on != 1)
 		return -EINVAL;
+	if (!on && hold) {
+		pr_info("lt02_bootguard: disarm refused: lt02_bootguard.hold=1 keeps the guard and its deadline\n");
+		return -EPERM;
+	}
 	return bootguard_set(on);
 }
 

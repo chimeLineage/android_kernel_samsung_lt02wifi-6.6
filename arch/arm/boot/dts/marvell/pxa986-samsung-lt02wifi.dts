@@ -73,7 +73,11 @@
 		 * 0x08100000, ECC on with 128 byte blocks and 16 byte parity,
 		 * the persistent_ram defaults). ramoops writes the same
 		 * layout, so after a watchdog reset the vendor kernel shows
-		 * this kernel's log in /proc/last_kmsg.
+		 * this kernel's log in /proc/last_kmsg. Write-combined
+		 * (mem-type 0, the pstore default): as a device mapping
+		 * (mem-type 1) every console line took 5 ms with interrupts
+		 * off, the ECC reading its blocks back over ordered device
+		 * accesses (3000 /dev/kmsg lines in 15 s on U1, 21/10).
 		 */
 		ramoops@8100000 {
 			compatible = "ramoops";
@@ -81,7 +85,7 @@
 			record-size = <0>;
 			console-size = <0x00100000>;
 			ecc-size = <16>;
-			mem-type = <1>;
+			mem-type = <0>;
 			no-map;
 		};
 

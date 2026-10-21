@@ -12,8 +12,9 @@ resultado    D stages: "completo" when the init got to its reboot ("Restarting
              "<stage>/<end>", the farthest of init0 (the init logged a line),
              init1 (first stage started),
              system (first stage mounted /system and switched root), init2
-             (second stage started), zygote (zygote started), desarmada (the
-             boot completed and disarmed the guard); and how the log ends:
+             (second stage started), zygote (zygote started), boot_completo
+             (sys.boot_completed=1), desarmada (the boot completed and
+             disarmed the guard); and how the log ends:
              reboot_<command> (a reboot: "bootloader" is the init's fatal
              error target), panic, prazo (the log stops after the boot
              deadline's last stretch began: the watchdog reset at the
@@ -46,6 +47,7 @@ ETAPAS = [('init0', '] init: '),
           ('system', "init: Switching root to '/system'"),
           ('init2', 'init: init second stage started!'),
           ('zygote', "init: starting service 'zygote'"),
+          ('boot_completo', 'init: processing action (sys.boot_completed=1)'),
           ('desarmada', 'lt02_bootguard: disarmed')]
 RESTART = re.compile(r"reboot: Restarting system(?: with command '([^']*)')?")
 # The guard's reboot notifier logs before the kernel's own line, which a fast
