@@ -323,6 +323,8 @@ struct pxa988_gc_clk {
 	u8 div_shift;
 	u8 fc_bit;
 	u32 enable;
+	u8 sel;
+	u8 div;			/* register value: divides by div + 1 */
 };
 
 /*
@@ -330,16 +332,46 @@ struct pxa988_gc_clk {
  * clock ("GC_ACLK", :1614), both in APMU_GC. gc_clk_enable() and
  * gc_aclk_enable() set the enable bits; the function clock gate also opens
  * the AHB register clock. The bootloader leaves source 0 divider 2 on both,
- * 208 MHz (APMU_GC 0x00021000, read on the tablet, 2026-10-21); the vendor
- * runs 416/312 MHz, which takes a frequency change while the GPU power island
- * is on: until then the rates stay as found, read back through the mix.
+ * 208 MHz (APMU_GC 0x00021000, read on the tablet, 2026-10-21). They get the
+ * vendor's boot rates, core 416 MHz from pll1_416 and bus 312 MHz from
+ * pll1_624/2 (gc_clk_init(), clock-pxa988.c:1715; the 416 entry of
+ * gc_fclk_tbl, :1663, bus "comclk" 312), the way the vendor writes them:
+ * source, divider and frequency change request together, the GPU powered or
+ * not (__clk_set_mux_div(), :1262-1310), then up to 500 us for the request to
+ * clear (__clk_wait_fc_done(), :1242). 624/416 is the vendor's top step; it
+ * waits for thermal control.
  */
 static const struct pxa988_gc_clk gc_clks[] = {
 	{PXA988_CLK_GC, "gc_clk", "gc_mix", GC_FCLK_SEL_SHIFT, GC_FCLK_DIV_SHIFT,
-	 GC_FCLK_REQ_BIT, GC_FCLK_EN},
+	 GC_FCLK_REQ_BIT, GC_FCLK_EN, 0, 0},
 	{PXA988_CLK_GC_BUS, "gc_bus_clk", "gc_bus_mix", GC_ACLK_SEL_SHIFT,
-	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN},
+	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN, 1, 1},
 };
+
+static void __init pxa988_gc_select(void __iomem *reg, const struct pxa988_gc_clk *c)
+{
+	u32 sel_mask = GENMASK(c->sel_shift + GC_SEL_WIDTH - 1, c->sel_shift);
+	u32 div_mask = GENMASK(c->div_shift + GC_DIV_WIDTH - 1, c->div_shift);
+	u32 val = readl_relaxed(reg);
+	u32 old_sel = (val & sel_mask) >> c->sel_shift;
+	u32 old_div = (val & div_mask) >> c->div_shift;
+	int i;
+
+	if (old_sel == c->sel && old_div == c->div)
+		return;
+	val &= ~(sel_mask | div_mask);
+	val |= ((u32)c->sel << c->sel_shift) | ((u32)c->div << c->div_shift) | BIT(c->fc_bit);
+	writel_relaxed(val, reg);
+	udelay(2);
+	for (i = 0; i < 50 && (readl_relaxed(reg) & BIT(c->fc_bit)); i++)
+		udelay(10);
+	if (readl_relaxed(reg) & BIT(c->fc_bit))
+		pr_err("pxa988-clk: %s: frequency change request still pending (APMU_GC 0x%08x)\n",
+		       c->name, readl_relaxed(reg));
+	else
+		pr_info("pxa988-clk: %s: source %u divider %u -> source %u divider %u\n",
+			c->name, old_sel, old_div + 1, c->sel, c->div + 1);
+}
 
 static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
 {
@@ -349,6 +381,7 @@ static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(gc_clks); i++) {
+		pxa988_gc_select(reg, &gc_clks[i]);
 		mix_config.reg_info = (struct mmp_clk_mix_reg_info)
 			DEFINE_MIX_REG_INFO(GC_DIV_WIDTH, gc_clks[i].div_shift,
 					    GC_SEL_WIDTH, gc_clks[i].sel_shift,
