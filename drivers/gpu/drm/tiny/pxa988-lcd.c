@@ -14,6 +14,11 @@
  * frame, as the vendor's pxa168fb pan_display does. The vblank is the
  * vendor's end of frame interrupt (DUMB_FRAMEDONE, display_done_imask(0)).
  *
+ * With the display off the controller keeps fetching, and a released frame
+ * would be freed under it: it goes back to the bootloader's framebuffer, a
+ * reserved region nothing frees, cleared to black the first time (the
+ * backlight is off by then).
+ *
  * The mode is the one the controller runs (active and total sizes from its
  * registers, the refresh measured from that interrupt at probe), and the
  * format the one the bootloader set (RGBA888 with red and blue swapped,
@@ -50,6 +55,7 @@
 #define LCD_SPUT_V_H_TOTAL		0x0114
 #define LCD_SPU_V_H_ACTIVE		0x0118
 #define LCD_SPU_DMA_CTRL0		0x0190
+#define LCD_SPU_DMA_CTRL1		0x0194
 #define LCD_SPU_IRQ_ENA			0x01c0
 #define LCD_SPU_IRQ_ISR			0x01c4
 
@@ -57,10 +63,13 @@
 #define DMA_CTRL0_GRA_SWAPRB		BIT(12)
 #define DMA_CTRL0_GRA_FORMAT		GENMASK(19, 16)
 #define DMA_CTRL0_GRA_FORMAT_RGBA888	4
+#define DMA_CTRL1_ALPHA_MODE		GENMASK(17, 16)
+/* the graphic layer's per pixel alpha (FB_GRA_PATH_ALPHA in the vendor's pxa168fb) */
+#define DMA_CTRL1_ALPHA_MODE_GRA	1
 /* the vendor's display_done_imask(0) */
 #define IRQ_DUMB_FRAMEDONE		BIT(22)
 
-/* how long the probe counts frames to know the refresh */
+/* how long the probe times frames to know the refresh */
 #define REFRESH_SAMPLE_MS		500
 
 struct pxa988_lcd {
@@ -71,8 +80,14 @@ struct pxa988_lcd {
 	spinlock_t irq_lock;		/* SPU_IRQ_ENA read-modify-write */
 	struct drm_display_mode mode;
 	u32 scan_addr;			/* what the bootloader scanned */
-	atomic_t frames;		/* while the probe measures */
+	u32 scan_pitch;
+	size_t scan_size;
+	void *scan_vaddr;		/* that framebuffer, where an off display parks */
+	bool scan_cleared;
+	/* while the probe measures: frames seen, when the first and last ended */
 	bool measuring;
+	unsigned int frames;
+	ktime_t first_end, last_end;
 };
 
 static struct pxa988_lcd *to_lcd(struct drm_device *drm)
@@ -108,10 +123,15 @@ static irqreturn_t pxa988_lcd_irq(int irq, void *data)
 	/* writing 0 clears a status bit, 1 leaves it (the vendor's irq_status_clear()) */
 	writel(~IRQ_DUMB_FRAMEDONE, lcd->regs + LCD_SPU_IRQ_ISR);
 
-	if (lcd->measuring)
-		atomic_inc(&lcd->frames);
-	else
+	if (READ_ONCE(lcd->measuring)) {
+		ktime_t now = ktime_get();
+
+		if (!lcd->frames++)
+			lcd->first_end = now;
+		lcd->last_end = now;
+	} else {
 		drm_crtc_handle_vblank(&lcd->pipe.crtc);
+	}
 	return IRQ_HANDLED;
 }
 
@@ -168,9 +188,30 @@ static void pxa988_lcd_enable(struct drm_simple_display_pipe *pipe,
 	drm_crtc_vblank_on(&pipe->crtc);
 }
 
+/* the controller back on the bootloader's framebuffer, black */
+static void pxa988_lcd_park(struct pxa988_lcd *lcd)
+{
+	if (!lcd->scan_cleared) {
+		memset(lcd->scan_vaddr, 0, lcd->scan_size);
+		/* the black in memory before the controller is pointed at it */
+		wmb();
+		lcd->scan_cleared = true;
+	}
+	writel(lcd->scan_pitch, lcd->regs + LCD_CFG_GRA_PITCH);
+	writel(lcd->scan_addr, lcd->regs + LCD_CFG_GRA_START_ADDR0);
+}
+
+/*
+ * The controller takes the parked address at the end of the frame it is in,
+ * and the commit frees the old frame right after: wait for that end first.
+ */
 static void pxa988_lcd_disable(struct drm_simple_display_pipe *pipe)
 {
-	drm_crtc_vblank_off(&pipe->crtc);
+	struct drm_crtc *crtc = &pipe->crtc;
+
+	pxa988_lcd_park(to_lcd(crtc->dev));
+	drm_crtc_wait_one_vblank(crtc);
+	drm_crtc_vblank_off(crtc);
 }
 
 static void pxa988_lcd_update(struct drm_simple_display_pipe *pipe,
@@ -181,10 +222,16 @@ static void pxa988_lcd_update(struct drm_simple_display_pipe *pipe,
 	struct drm_crtc *crtc = &pipe->crtc;
 	struct drm_pending_vblank_event *event = crtc->state->event;
 
-	if (state->fb && state->visible) {
+	/*
+	 * A display switched off by DPMS (what the drm_hwcomposer does) keeps
+	 * its plane, visible, and this runs after disable(): stay parked.
+	 */
+	if (crtc->state->active && state->fb && state->visible) {
 		writel(state->fb->pitches[0], lcd->regs + LCD_CFG_GRA_PITCH);
 		writel(drm_fb_dma_get_gem_addr(state->fb, state, 0),
 		       lcd->regs + LCD_CFG_GRA_START_ADDR0);
+	} else {
+		pxa988_lcd_park(lcd);
 	}
 
 	if (event) {
@@ -251,10 +298,12 @@ static int pxa988_lcd_read_mode(struct pxa988_lcd *lcd, int irq)
 	u32 active = readl(lcd->regs + LCD_SPU_V_H_ACTIVE);
 	u32 total = readl(lcd->regs + LCD_SPUT_V_H_TOTAL);
 	u32 ctrl = readl(lcd->regs + LCD_SPU_DMA_CTRL0);
+	u32 ctrl1 = readl(lcd->regs + LCD_SPU_DMA_CTRL1);
 	u32 src = readl(lcd->regs + LCD_SPU_GRA_HPXL_VLN);
 	u32 pos = readl(lcd->regs + LCD_SPU_GRA_OVSA_HPXL_VLN);
-	int frames, hz_x1000;
-	ktime_t t0;
+	unsigned int frames;
+	s64 span_us;
+	int hz_x1000;
 
 	if (!(ctrl & DMA_CTRL0_GRA_ENA) ||
 	    FIELD_GET(DMA_CTRL0_GRA_FORMAT, ctrl) != DMA_CTRL0_GRA_FORMAT_RGBA888 ||
@@ -262,6 +311,11 @@ static int pxa988_lcd_read_mode(struct pxa988_lcd *lcd, int irq)
 		return dev_err_probe(dev, -ENODEV,
 				     "graphics layer not as the bootloader leaves it: DMA_CTRL0 %#x\n",
 				     ctrl);
+	/* a per pixel alpha would show an XBGR8888 frame with X = 0 as nothing */
+	if (FIELD_GET(DMA_CTRL1_ALPHA_MODE, ctrl1) == DMA_CTRL1_ALPHA_MODE_GRA)
+		return dev_err_probe(dev, -ENODEV,
+				     "graphics layer blends by pixel alpha: DMA_CTRL1 %#x\n",
+				     ctrl1);
 	if (src != active || pos)
 		return dev_err_probe(dev, -ENODEV,
 				     "graphics layer %#x at %#x, not the whole %#x\n",
@@ -280,27 +334,33 @@ static int pxa988_lcd_read_mode(struct pxa988_lcd *lcd, int irq)
 	m->vsync_start = m->vdisplay + 1;
 	m->vsync_end = m->vsync_start + 1;
 
-	lcd->measuring = true;
-	atomic_set(&lcd->frames, 0);
+	/*
+	 * Frames over the time between the first and the last end of frame,
+	 * both stamped in the interrupt: counting over a sleep was a frame off
+	 * either way, 2 Hz at this length.
+	 */
+	lcd->frames = 0;
+	WRITE_ONCE(lcd->measuring, true);
 	lcd_irq_enable(lcd, true);
-	t0 = ktime_get();
 	msleep(REFRESH_SAMPLE_MS);
-	frames = atomic_read(&lcd->frames);
-	hz_x1000 = div_u64((u64)frames * 1000 * MSEC_PER_SEC,
-			   ktime_ms_delta(ktime_get(), t0) ?: 1);
 	lcd_irq_enable(lcd, false);
-	lcd->measuring = false;
+	/* a handler already running on the other CPU still counts, not a vblank */
+	synchronize_irq(irq);
+	WRITE_ONCE(lcd->measuring, false);
+	frames = lcd->frames;
 	if (frames < 5)
 		return dev_err_probe(dev, -ENODEV,
-				     "%d end of frame interrupts in %d ms on IRQ %d\n",
+				     "%u end of frame interrupts in %d ms on IRQ %d\n",
 				     frames, REFRESH_SAMPLE_MS, irq);
+	span_us = ktime_us_delta(lcd->last_end, lcd->first_end);
+	hz_x1000 = div64_s64((s64)(frames - 1) * 1000 * USEC_PER_SEC, span_us);
 
 	m->clock = DIV_ROUND_CLOSEST_ULL((u64)m->htotal * m->vtotal * hz_x1000, 1000000);
 	m->type = DRM_MODE_TYPE_DRIVER;
 	drm_mode_set_name(m);
-	dev_info(dev, "%ux%u, total %ux%u, %d.%03d Hz (%d frames in %d ms), scanning %#x\n",
+	dev_info(dev, "%ux%u, total %ux%u, %d.%03d Hz (%u frames in %lld us), scanning %#x\n",
 		 m->hdisplay, m->vdisplay, m->htotal, m->vtotal, hz_x1000 / 1000,
-		 hz_x1000 % 1000, frames, REFRESH_SAMPLE_MS, lcd->scan_addr);
+		 hz_x1000 % 1000, frames - 1, span_us, lcd->scan_addr);
 	return 0;
 }
 
@@ -311,6 +371,7 @@ static int pxa988_lcd_probe(struct platform_device *pdev)
 	struct drm_device *drm;
 	struct resource *res;
 	int irq, ret;
+	u32 ena;
 
 	lcd = devm_drm_dev_alloc(dev, &pxa988_lcd_driver, struct pxa988_lcd, drm);
 	if (IS_ERR(lcd))
@@ -329,12 +390,29 @@ static int pxa988_lcd_probe(struct platform_device *pdev)
 		return ret;
 
 	lcd->scan_addr = readl(lcd->regs + LCD_CFG_GRA_START_ADDR0);
+	lcd->scan_pitch = readl(lcd->regs + LCD_CFG_GRA_PITCH);
+
+	/*
+	 * The handler takes the end of frame only and the line is level: any
+	 * other source the bootloader left on would hold it ("nobody cared")
+	 */
+	ena = readl(lcd->regs + LCD_SPU_IRQ_ENA);
+	if (ena)
+		dev_info(dev, "interrupts %#x left on by the bootloader, now off\n", ena);
+	writel(0, lcd->regs + LCD_SPU_IRQ_ENA);
+	writel(0, lcd->regs + LCD_SPU_IRQ_ISR);
 	ret = devm_request_irq(dev, irq, pxa988_lcd_irq, 0, dev_name(dev), lcd);
 	if (ret)
 		return ret;
 	ret = pxa988_lcd_read_mode(lcd, irq);
 	if (ret)
 		return ret;
+	lcd->scan_size = (size_t)lcd->mode.vdisplay * lcd->scan_pitch;
+	lcd->scan_vaddr = devm_memremap(dev, lcd->scan_addr, lcd->scan_size, MEMREMAP_WC);
+	if (IS_ERR(lcd->scan_vaddr))
+		return dev_err_probe(dev, PTR_ERR(lcd->scan_vaddr),
+				     "cannot map the bootloader's framebuffer at %#x\n",
+				     lcd->scan_addr);
 
 	ret = drmm_mode_config_init(drm);
 	if (ret)
@@ -362,8 +440,7 @@ static int pxa988_lcd_probe(struct platform_device *pdev)
 	drm_mode_config_reset(drm);
 
 	/* simpledrm drove the bootloader's framebuffer until now */
-	ret = aperture_remove_conflicting_devices(lcd->scan_addr,
-						  lcd->mode.vdisplay * readl(lcd->regs + LCD_CFG_GRA_PITCH),
+	ret = aperture_remove_conflicting_devices(lcd->scan_addr, lcd->scan_size,
 						  pxa988_lcd_driver.name);
 	if (ret)
 		return dev_err_probe(dev, ret, "simpledrm handover failed\n");

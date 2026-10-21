@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/marvell,pxa988-lcd.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Marvell PXA988 LCD controller, graphics layer
+
+maintainers:
+  - AO55 <AO55@dravee.dev>
+
+description: |
+  The LCD controller of the PXA988 family (PXA986, PXA988), driven as the
+  bootloader leaves it running: the graphics layer scans a framebuffer, and
+  frames flip by its DMA start address. The mode and the pixel format are
+  read from the controller, the refresh is timed from its end of frame
+  interrupt; clocks, panel and bridge stay as the bootloader set them.
+
+properties:
+  compatible:
+    const: marvell,pxa988-lcd
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    maxItems: 1
+    description: The controller's interrupt, of which the end of frame is used.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+
+    lcd-controller@d420b000 {
+        compatible = "marvell,pxa988-lcd";
+        reg = <0xd420b000 0x400>;
+        interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+    };
