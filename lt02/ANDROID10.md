@@ -78,6 +78,15 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   configfs on `ci_hdrc.0`), and while the guard is armed any restart lands in TWRP, so a userspace
   that reboots by itself cannot loop through fresh deadlines.
 
+- **GPU**: the GC1000 (rev 5037) runs through etnaviv: the island driver
+  (`drivers/pmdomain/marvell/pxa988-gc-power.c`) powers it as the vendor's `gc_pwr()` does, the clock
+  driver gives its core and bus clocks (`lt02/CLOCKS.md`), and the board DT turns the node on; the DRM
+  render node is `/dev/dri/renderD128`. The 17.1 swaps its Marvell blobs for Mesa 18.0.2 (etnaviv),
+  minigbm and drm_hwcomposer on simpledrm when `androidboot.lt02_kernel=6.6` is on the command line
+  (`device/samsung/lt02wifi` `kernel66.rc` and its `patches/`). simpledrm also takes ABGR8888 and
+  ARGB8888, alpha ignored, which is what Android composes in. With all of it the 17.1 reached
+  `sys.boot_completed=1` on 21/10 (`boot66/u1-f67e910151a2/teste-4`, 134 s).
+
 ## The recommended options that matter here, and what U1 does with them
 
 - On in U1 (`u1.config`, "Android 10 recommended" block): `INPUT_EVDEV` (Android reads touch and keys
