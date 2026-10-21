@@ -24,6 +24,17 @@
 	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
 	compatible = "samsung,lt02wifi", "marvell,pxa988";
 
+	/*
+	 * The vendor 3.4's bus numbers (board-lt02.c: twsi 1 and 2, the gauge's
+	 * i2c-gpio 6), the same in TWRP and here, whatever order the buses
+	 * probe in (I2C1 waits for its recovery GPIOs)
+	 */
+	aliases {
+		i2c1 = &i2c1;
+		i2c2 = &pwr_i2c;
+		i2c6 = &i2c_fuelgauge;
+	};
+
 	chosen {
 		#address-cells = <1>;
 		#size-cells = <1>;
@@ -143,6 +154,23 @@
 	};
 
 	/*
+	 * 88PM800 base page: bit 0 of register 0xEF and "reco" in the RTC
+	 * backup register RTC_BR0 (vendor REG_RTC_BR0, APB + 0x10014,
+	 * reset.c:314) and the boot reason in register 0xEA together send
+	 * the bootloader to the recovery. The RTC clock is off until the
+	 * guard enables it: RTC_BR0 reads 0 without it. The guard talks to
+	 * the PMIC by address on its bus, without waiting for its MFD.
+	 */
+	bootguard {
+		compatible = "samsung,lt02-bootguard";
+		samsung,pmic = <&pmic>;
+		samsung,rtc-br0 = <0xd4010014>;
+		/* CP_TIMERS2 and MPMU, for lt02_bootguard.deadline */
+		samsung,watchdog = <0xd4080000 0xd4050000>;
+		clocks = <&soc_clocks PXA988_CLK_RTC>;
+	};
+
+	/*
 	 * The 4000 mAh cell and how the vendor charges it from USB, the only
 	 * source told apart without the FSA9480 (charging_current_table,
 	 * board-lt02-battery.c:91, and smb358_charger.c): 500 mA in, 450 mA
@@ -164,7 +192,7 @@
 	 * (board-lt02-battery.c:847-861); the pads stay in their GPIO function
 	 * (MFPR 0x1000, GPIO051_GPIO_51 in lt02_r0_3_pins).
 	 */
-	i2c-fuelgauge {
+	i2c_fuelgauge: i2c-fuelgauge {
 		compatible = "i2c-gpio";
 		sda-gpios = <&gpio 52 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		scl-gpios = <&gpio 51 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
@@ -199,7 +227,11 @@
 			st,alarm-soc-percent = <1>;
 			st,alarm-voltage-mv = <3400>;
 			st,relax-current-ma = <150>;
-			st,adaptive;
+			/*
+			 * No st,adaptive (the vendor's Adaptive = 1): here it walked
+			 * CC_cnf from 870 to 339 in a few hours on 21/10, -9 % at every
+			 * mode change, until the cause is known
+			 */
 			/* 0 2 66 21 -18 10 -1 1 1 -1 2 -2 -6 -6 -19 -25 */
 			st,ocv-offsets = /bits/ 8 <0x00 0x02 0x42 0x15 0xee 0x0a 0xff 0x01
 						   0x01 0xff 0x02 0xfe 0xfa 0xfa 0xed 0xe7>;
@@ -254,6 +286,16 @@
 	home_key_pins: home-key-pins {
 		pinctrl-single,pins = <0x110 0xd000>;	/* MFPR GPIO13: AF0, pull-up */
 	};
+
+	/* GPIO87/88 as the bootloader leaves them (0x12cd, read on 6.6): AF5, CI2C_SCL_2/SDA_2 */
+	i2c1_pins: i2c1-pins {
+		pinctrl-single,pins = <0x208 0x12cd 0x20c 0x12cd>;
+	};
+
+	/* the same pads as GPIOs (AF0), for the bus recovery */
+	i2c1_gpio_pins: i2c1-gpio-pins {
+		pinctrl-single,pins = <0x208 0x12c8 0x20c 0x12c8>;
+	};
 };
 
 &gpio {
@@ -272,6 +314,17 @@
  */
 &i2c1 {
 	mrvl,i2c-unit-off-idle;
+	/*
+	 * The touchscreen can stop holding SDA low in the middle of a byte
+	 * (21/10): the recovery clocks it out on the pads as GPIOs, as the
+	 * vendor's i2c_pxa_bus_reset() does (board-lt02.c, "i2c1: GPIO87 ->
+	 * SCL, GPIO88 -> SDA")
+	 */
+	pinctrl-names = "default", "recovery";
+	pinctrl-0 = <&i2c1_pins>;
+	pinctrl-1 = <&i2c1_gpio_pins>;
+	scl-gpios = <&gpio 87 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+	sda-gpios = <&gpio 88 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 	status = "okay";
 
 	touchscreen@20 {
@@ -282,6 +335,8 @@
 		/* one LDO for the whole chip (TSP_LDO_ON, board-lt02.c:1582) */
 		vcca-supply = <&tsp_ldo>;
 		vdd-supply = <&tsp_ldo>;
+		/* the vendor's TOUCH_POINT_MODE: 6 byte points (zinitix.c, mode 0) */
+		zinitix,mode = <0>;
 		/* bt532_ts_pdata: x_resolution 599, y_resolution 1023 */
 		touchscreen-size-x = <600>;
 		touchscreen-size-y = <1024>;
@@ -344,19 +399,27 @@
 		#size-cells = <0>;
 
 		/*
-		 * 88PM800 base page: bit 0 of register 0xEF and "reco" in the RTC
-		 * backup register RTC_BR0 (vendor REG_RTC_BR0, APB + 0x10014,
-		 * reset.c:314) and the boot reason in register 0xEA together send
-		 * the bootloader to the recovery. The RTC clock is off until the
-		 * guard enables it: RTC_BR0 reads 0 without it.
+		 * 88PM800 (vendor 88PM800 at 0x30 on bus 2, IRQ_PXA988_PMIC, irq_mode
+		 * 0: cleared by read, board-lt02.c:1100 and :1406). The MFD gives the
+		 * power key (88pm80x-onkey), the PMIC RTC and the GPADC page; the
+		 * boot guard reaches the base page by address on this bus.
 		 */
-		bootguard@30 {
-			compatible = "samsung,lt02-bootguard";
+		pmic: pmic@30 {
+			compatible = "marvell,88pm800";
 			reg = <0x30>;
-			samsung,rtc-br0 = <0xd4010014>;
-			/* CP_TIMERS2 and MPMU, for lt02_bootguard.deadline */
-			samsung,watchdog = <0xd4080000 0xd4050000>;
-			clocks = <&soc_clocks PXA988_CLK_RTC>;
+			interrupts = <GIC_SPI 4 IRQ_TYPE_LEVEL_HIGH>;
+
+			/* GPADC1 is the battery thermistor (pm80x_read_temperature()) */
+			gpadc: gpadc {
+				compatible = "marvell,88pm800-gpadc";
+				#io-channel-cells = <1>;
+			};
+
+			rtc {
+				compatible = "marvell,88pm80x-rtc";
+				/* the time TWRP's vendor kernel keeps too */
+				marvell,base-in-user-data;
+			};
 		};
 
 		/*
@@ -365,16 +428,6 @@
 		 * unset): smb347-charger polls the input. USBIN is the input the
 		 * vendor checks (INTERRUPT_STATUS_E bit 0, smb358_charger.c:276).
 		 */
-		/*
-		 * The 88PM800's GPADC page (vendor PM80X_GPADC_PAGE, base + 2):
-		 * GPADC1 is the battery thermistor (pm80x_read_temperature()).
-		 */
-		gpadc: adc@32 {
-			compatible = "marvell,88pm800-gpadc";
-			reg = <0x32>;
-			#io-channel-cells = <1>;
-		};
-
 		charger: charger@6a {
 			compatible = "summit,smb358";
 			reg = <0x6a>;
@@ -382,6 +435,13 @@
 			summit,enable-usb-charging;
 			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
 			summit,usb-current-limit-microamp = <500000>;
+			/*
+			 * The vendor's step 9 and 10 (smb358_charger.c): 4000 mAh at
+			 * 450 mA outlasts the 382 min timer, and the battery
+			 * thermistor is on the PMIC's GPADC1, not here
+			 */
+			summit,disable-complete-charge-timer;
+			summit,disable-thermistor-monitor;
 		};
 	};
 };
