@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/leds/backlight/quicklogic,vx5b3d-backlight.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: QuickLogic VX5B3D bridge PWM backlight
+
+maintainers:
+  - AO55 <AO55@dravee.dev>
+
+description: |
+  The PWM output of a QuickLogic VX5B3D MIPI-to-LVDS bridge driving a panel's
+  backlight converter, as on the Samsung Galaxy Tab 3 7.0 (SM-T210). The
+  bootloader brings the bridge up; the node is its I2C address, where the
+  driver sets the PWM period and high time.
+
+allOf:
+  - $ref: common.yaml#
+
+properties:
+  compatible:
+    const: quicklogic,vx5b3d-backlight
+
+  reg:
+    maxItems: 1
+
+  label: true
+
+required:
+  - compatible
+  - reg
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        backlight@64 {
+            compatible = "quicklogic,vx5b3d-backlight";
+            reg = <0x64>;
+            label = "panel";
+        };
+    };

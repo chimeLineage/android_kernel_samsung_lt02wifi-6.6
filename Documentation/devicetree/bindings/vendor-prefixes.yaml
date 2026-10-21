@@ -1115,6 +1115,8 @@ patternProperties:
     description: QNAP Systems, Inc.
   "^quanta,.*":
     description: Quanta Computer Inc.
+  "^quicklogic,.*":
+    description: QuickLogic Corporation
   "^radxa,.*":
     description: Radxa
   "^raidsonic,.*":
