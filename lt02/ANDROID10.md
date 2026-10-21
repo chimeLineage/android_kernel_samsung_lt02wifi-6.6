@@ -132,8 +132,22 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   in the kernel, in `drm_fb_memcpy` under `simpledrm_primary_plane_helper_atomic_update`, copying every
   frame (2.4 MB, read from a write-combined etnaviv buffer) into the framebuffer the panel scans
   (sysrq-l stacks). The LCD controller scans from `LCD_CFG_GRA_START_ADDR0` (0xd420b0f4, 0x17000000,
-  pitch 0x1000) and has a frame done interrupt (`SPU_IRQ_ISR` bit 27), so a driver for it can flip
-  between buffers without the copy.
+  pitch 0x1000) and has a frame done interrupt, so a driver for it can flip between buffers without
+  the copy. Both ways out were measured on the same base (21/10, `medidas.csv`): a cached source
+  synced by etnaviv's dma-buf begin_cpu_access (`3a64baddc`) makes the copy fast but moves the time
+  into the L2 range invalidation (`l2c210_inv_range`), 7.7 s, no gain (21.4 fps); `pxa988-lcd`
+  (`drivers/gpu/drm/tiny/pxa988-lcd.c`) keeps the controller as the Sbl leaves it and flips by the
+  graphics layer's address, with the vendor's DUMB_FRAMEDONE interrupt (SPI 41) as the vblank, 60.665 Hz
+  measured at probe. With the 17.1's minigbm allocating the composition target on it (contiguous, GEM
+  DMA, imported into etnaviv), the GPU renders into what the panel scans: SurfaceFlinger 0.9 s of
+  kernel time, 27.5 fps while scrolling, app frame p50 29 ms (38), cold start 860 ms (951).
+  `lt02/tools/drmgrab` reads the scanned frame back through the card (GETFB, MAP_DUMB).
+
+- **Battery temperature**: the 88PM800's GPADC1, through a 31 uA bias, reads the battery thermistor,
+  which the vendor's sec_battery reports (`lt02_temp_table`); the STC3115's own sensor, which the
+  gauge algorithm uses, read 2.6 C above it. `88pm800-gpadc` sets the GPADC page up as the vendor
+  does (the Sbl leaves GPADC1 out of the measurement rounds) and the gauge reports the thermistor:
+  27.1 C at the end of a 6.6 run and 27.1 C in TWRP right after.
 
 ## The recommended options that matter here, and what U1 does with them
 
