@@ -79,6 +79,18 @@ config DRM_PANEL_MIPI_DBI
 	  https://github.com/notro/panel-mipi-dbi/wiki.
 	  To compile this driver as a module, choose M here.
 
+config DRM_PXA988_LCD
+	tristate "Marvell PXA988 LCD controller, graphics layer"
+	depends on DRM && OF && (ARCH_MMP || COMPILE_TEST)
+	select APERTURE_HELPERS
+	select DRM_GEM_DMA_HELPER
+	select DRM_KMS_HELPER
+	help
+	  The graphics layer of the PXA988 LCD controller as the bootloader
+	  leaves it running (the Samsung SM-T210): frames flip by the layer's
+	  DMA address, with the end of frame interrupt as the vblank, and no
+	  mode set. Takes the display over from simpledrm.
+
 config DRM_SIMPLEDRM
 	tristate "Simple framebuffer driver"
 	depends on DRM && MMU

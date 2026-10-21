@@ -300,6 +300,14 @@
 };
 
 /*
+ * The panel's controller, as the Sbl leaves it: pxa988-lcd takes it over from
+ * simpledrm and flips the GPU's frames by address instead of copying them.
+ */
+&lcd {
+	status = "okay";
+};
+
+/*
  * The vendor 3.4 runs the L2 with AUX_CTRL 0x32c50000 (its boot log): data and
  * instruction prefetch on, no early BRESP and no full line of zeros. 6.6 turns
  * the last two on by itself for a Cortex-A9 with a PL310 r3p3 (AUX 0x46850001 on

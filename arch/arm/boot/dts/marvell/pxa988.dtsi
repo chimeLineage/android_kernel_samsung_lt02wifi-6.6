@@ -203,6 +203,17 @@
 			reg = <0xd4200000 0x00200000>;
 			ranges;
 
+			/*
+			 * LCD controller, vendor pxa988.c:853 (pxa168-fb at 0xd420b000)
+			 * and IRQ_PXA988_LCD
+			 */
+			lcd: lcd-controller@d420b000 {
+				compatible = "marvell,pxa988-lcd";
+				reg = <0xd420b000 0x400>;
+				interrupts = <GIC_SPI 41 IRQ_TYPE_LEVEL_HIGH>;
+				status = "disabled";
+			};
+
 			/* vendor regs-usb.h:20, power by pin at +0x104 (pxa988.c:638) */
 			usb_phy: phy@d4207000 {
 				compatible = "marvell,pxa988-usb-phy";
