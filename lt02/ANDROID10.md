@@ -99,6 +99,42 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   in a row had a 0.04% chance. The mechanism of the hang itself is still unknown: what changed is the time spent
   with interrupts off, not a fixed bug.
 
+- **SMP and the clocks**: the second Cortex-A9 starts through the boot ROM's warm reset vector
+  (`CIU_CA9_WARM_RESET_VECTOR`, the ARM entry without the Thumb bit clang puts on
+  `secondary_startup_arm`) and the APMU core 1 resets; the TWD gives the local timers. boot_completed
+  went from 127 s to 65 s. The cores already run at 1205 MHz on both kernels (`lt02/tools/clocks-soc.py`
+  decodes the PLL and divider registers), so cpufreq is about power, not speed. The GPU runs at the
+  vendor's boot rates, 416 MHz core and 312 MHz bus.
+
+- **I2C1 and the touch**: every transfer to the Zinitix touch hung (ICR kept START|TB, ISR bit 11 set,
+  both lines high, 5 s timeout, five tries per transfer): an enabled PXA910-type unit takes the edges of
+  the touch LDO switching on or off for another master's START. The vendor driver only enables the unit
+  for each transfer, and `mrvl,i2c-unit-off-idle` does the same; each open of the touch had cost the
+  InputReader 25 s (boot 130 s, back to 67 s).
+
+- **Backlight**: from board R0.3 the PWM that drives the TPS61165 comes from the VX5B3D bridge, register
+  0x164 over I2C1 in the bridge's generic long write packets (`drivers/video/backlight/vx5b3d_bl.c`),
+  named `panel` for the 17.1's `lights.mrvl.so`.
+
+- **Battery**: `stc3115_battery` (ST's GasGauge algorithm as the vendor runs it, keeping the chip's RAM
+  in the vendor's layout so the 3.4 in TWRP restores a current state of charge) and `smb347-charger` for
+  the SMB358 with USB values, polled (no interrupt line) and with automatic recharge back on (the 3.4
+  leaves it off and recharged in software).
+
+- **Storage**: the 17.1's `sdcard` only mounts sdcardfs or esdfs; the 6.6 has neither (and the 3.4's
+  sdcardfs refuses the options). The device's `patches/system_core/0001` brings back the Android 8.1 FUSE
+  daemon for that case; the 6.6 needs `CONFIG_FUSE_FS` only.
+
+- **Performance and the display**: on the 17.1's standard load (`tools/aparelho-medir-desempenho.sh`:
+  three cold starts of Settings, twenty scrolls) the 6.6 beats the 3.4 with its blobs: cold start 1106 ms
+  (1259), SurfaceFlinger 23.0 fps while scrolling (21.4), app frame p50 38 ms (44), p99 85 ms (109).
+  The bottleneck is the display path: during the scrolls the SurfaceFlinger thread spends 7.3 s of 12 s
+  in the kernel, in `drm_fb_memcpy` under `simpledrm_primary_plane_helper_atomic_update`, copying every
+  frame (2.4 MB, read from a write-combined etnaviv buffer) into the framebuffer the panel scans
+  (sysrq-l stacks). The LCD controller scans from `LCD_CFG_GRA_START_ADDR0` (0xd420b0f4, 0x17000000,
+  pitch 0x1000) and has a frame done interrupt (`SPU_IRQ_ISR` bit 27), so a driver for it can flip
+  between buffers without the copy.
+
 ## The recommended options that matter here, and what U1 does with them
 
 - On in U1 (`u1.config`, "Android 10 recommended" block): `INPUT_EVDEV` (Android reads touch and keys
