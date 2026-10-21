@@ -257,6 +257,7 @@ struct pxa_i2c {
 	unsigned int		use_pio :1;
 	unsigned int		fast_mode :1;
 	unsigned int		high_mode:1;
+	unsigned int		unit_off_idle:1;
 	unsigned char		master_code;
 	unsigned long		rate;
 	bool			highmode_enter;
@@ -604,6 +605,21 @@ static void i2c_pxa_reset(struct pxa_i2c *i2c)
 	i2c_pxa_abort(i2c);
 	i2c_pxa_do_reset(i2c);
 	i2c_pxa_enable(i2c);
+}
+
+/*
+ * mrvl,i2c-unit-off-idle: an enabled unit watches the bus even when idle, and
+ * a device whose supply is switched then (the SM-T210's touchscreen LDO) puts
+ * edges on SCL and SDA that it takes for another master's START. Nothing
+ * ends that "transfer", so the next START never goes out: ICR keeps START|TB,
+ * ISR bit 11 is set and both lines read high until the 5 s timeout, on every
+ * retry. Disabling the unit clears that state; the vendor driver enables the
+ * unit for each transfer only, and so does this.
+ */
+static void i2c_pxa_unit_idle(struct pxa_i2c *i2c)
+{
+	if (i2c->unit_off_idle)
+		writel(readl(_ICR(i2c)) & ~ICR_IUE, _ICR(i2c));
 }
 
 
@@ -1143,13 +1159,18 @@ static int i2c_pxa_xfer(struct i2c_adapter *adap,
 			struct i2c_msg msgs[], int num)
 {
 	struct pxa_i2c *i2c = adap->algo_data;
+	int ret;
 
 	if (i2c->reset_before_xfer) {
 		i2c_pxa_reset(i2c);
 		i2c->reset_before_xfer = false;
+	} else if (i2c->unit_off_idle) {
+		i2c_pxa_enable(i2c);
 	}
 
-	return i2c_pxa_internal_xfer(i2c, msgs, num, i2c_pxa_do_xfer);
+	ret = i2c_pxa_internal_xfer(i2c, msgs, num, i2c_pxa_do_xfer);
+	i2c_pxa_unit_idle(i2c);
+	return ret;
 }
 
 static u32 i2c_pxa_functionality(struct i2c_adapter *adap)
@@ -1237,15 +1258,21 @@ static int i2c_pxa_pio_xfer(struct i2c_adapter *adap,
 			    struct i2c_msg msgs[], int num)
 {
 	struct pxa_i2c *i2c = adap->algo_data;
+	int ret;
 
 	/* If the I2C controller is disabled we need to reset it
 	  (probably due to a suspend/resume destroying state). We do
 	  this here as we can then avoid worrying about resuming the
-	  controller before its users. */
-	if (!(readl(_ICR(i2c)) & ICR_IUE))
+	  controller before its users. Disabled is its idle state
+	  with mrvl,i2c-unit-off-idle, which resume resets anyway. */
+	if (i2c->unit_off_idle)
+		i2c_pxa_enable(i2c);
+	else if (!(readl(_ICR(i2c)) & ICR_IUE))
 		i2c_pxa_reset(i2c);
 
-	return i2c_pxa_internal_xfer(i2c, msgs, num, i2c_pxa_do_pio_xfer);
+	ret = i2c_pxa_internal_xfer(i2c, msgs, num, i2c_pxa_do_pio_xfer);
+	i2c_pxa_unit_idle(i2c);
+	return ret;
 }
 
 static const struct i2c_algorithm i2c_pxa_pio_algorithm = {
@@ -1272,6 +1299,12 @@ static int i2c_pxa_probe_dt(struct platform_device *pdev, struct pxa_i2c *i2c,
 
 	i2c->use_pio = of_property_read_bool(np, "mrvl,i2c-polling");
 	i2c->fast_mode = of_property_read_bool(np, "mrvl,i2c-fast-mode");
+	i2c->unit_off_idle = of_property_read_bool(np, "mrvl,i2c-unit-off-idle");
+	if (i2c->unit_off_idle && IS_ENABLED(CONFIG_I2C_PXA_SLAVE)) {
+		dev_err(&pdev->dev,
+			"mrvl,i2c-unit-off-idle disables the unit slave mode needs\n");
+		return -EINVAL;
+	}
 
 	*i2c_types = (enum pxa_i2c_types)(of_id->data);
 
@@ -1534,10 +1567,12 @@ static int i2c_pxa_probe(struct platform_device *dev)
 	 * the generic recovery initialization code. The reset will
 	 * be performed later, prior to the first transfer.
 	 */
-	if (i2c_type == REGS_A3700 && i2c->adap.bus_recovery_info)
+	if (i2c_type == REGS_A3700 && i2c->adap.bus_recovery_info) {
 		i2c->reset_before_xfer = true;
-	else
+	} else {
 		i2c_pxa_reset(i2c);
+		i2c_pxa_unit_idle(i2c);
+	}
 
 	ret = i2c_add_numbered_adapter(&i2c->adap);
 	if (ret < 0)
@@ -1582,6 +1617,7 @@ static int i2c_pxa_resume_noirq(struct device *dev)
 
 	clk_enable(i2c->clk);
 	i2c_pxa_reset(i2c);
+	i2c_pxa_unit_idle(i2c);
 
 	return 0;
 }

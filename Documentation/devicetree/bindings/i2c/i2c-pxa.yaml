@@ -48,6 +48,15 @@ properties:
     $ref: /schemas/types.yaml#/definitions/flag
     description: Enable fast mode of i2c controller.
 
+  mrvl,i2c-unit-off-idle:
+    $ref: /schemas/types.yaml#/definitions/flag
+    description: |
+      Keep the unit disabled between transfers and enable it for each one, as
+      the Marvell vendor driver does. For a bus where a device's supply is
+      switched while the bus is idle: an enabled unit takes the edges of that
+      power step on SCL and SDA for another master's START, and its next START
+      then waits for a STOP that never comes. Not with slave mode.
+
 unevaluatedProperties: false
 
 required:

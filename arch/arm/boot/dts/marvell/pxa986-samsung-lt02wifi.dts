@@ -196,9 +196,14 @@
 /*
  * I2C1 (vendor CI2C2, twsi1): the Zinitix BT532 touch from board R0.3
  * (lt02_i2c2_r03_info, board-lt02.c:1697-1711) and the LVDS bridge at 0x64,
- * which the bootloader programs and nothing here touches.
+ * which the bootloader programs and nothing here touches. The touch LDO
+ * switching on and off while the unit was enabled hung every transfer
+ * (mrvl,i2c-unit-off-idle in i2c-pxa.c; 25 s of retries per open of the
+ * touch, U1 of 21/10), so the unit is on only during a transfer, as in the
+ * vendor driver.
  */
 &i2c1 {
+	mrvl,i2c-unit-off-idle;
 	status = "okay";
 
 	touchscreen@20 {
