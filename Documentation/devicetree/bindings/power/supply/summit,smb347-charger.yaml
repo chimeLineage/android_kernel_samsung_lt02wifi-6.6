@@ -39,6 +39,21 @@ properties:
     type: boolean
     description: Enable charging through mains
 
+  summit,disable-complete-charge-timer:
+    type: boolean
+    description: |
+      Turn the complete charge safety timer off. When it expires the charger
+      stops until charging is enabled again, and the driver does not do that:
+      a charge longer than the timer, as on a large cell at a USB current,
+      would end short of full.
+
+  summit,disable-thermistor-monitor:
+    type: boolean
+    description: |
+      Turn the charger's thermistor input off, for a board with no thermistor
+      on it, where it would read a temperature out of range. Not with
+      temperature limits, which need the input.
+
   summit,enable-charge-control:
     description: Enable charging control
     $ref: /schemas/types.yaml#/definitions/uint32

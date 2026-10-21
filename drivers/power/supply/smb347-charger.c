@@ -53,6 +53,8 @@
 #define CFG_STAT				0x05
 #define CFG_STAT_DISABLED			BIT(5)
 #define CFG_STAT_ACTIVE_HIGH			BIT(7)
+#define CFG_STAT_COMPLETE_TIMER_MASK		GENMASK(3, 2)
+#define CFG_STAT_COMPLETE_TIMER_DISABLED	GENMASK(3, 2)
 #define CFG_PIN					0x06
 #define CFG_PIN_EN_CTRL_MASK			0x60
 #define CFG_PIN_EN_CTRL_ACTIVE_HIGH		0x40
@@ -226,9 +228,12 @@ struct smb347_charger {
 	bool			use_mains;
 	bool			use_usb;
 	bool			use_usb_otg;
+	bool			complete_timer_off;
+	bool			therm_monitor_off;
 	unsigned int		enable_control;
 	unsigned int		inok_polarity;
 	struct delayed_work	poll_work;
+	unsigned int		poll_stat_c;	/* STAT_C at the last poll */
 };
 
 enum smb_charger_chipid {
@@ -627,6 +632,10 @@ static int smb347_set_temp_limits(struct smb347_charger *smb)
 	 * When hard limit is hit, the device will suspend charging
 	 * depending on the configuration.
 	 */
+	if (enable_therm_monitor && smb->therm_monitor_off) {
+		dev_err(smb->dev, "temperature limits set with summit,disable-thermistor-monitor\n");
+		return -EINVAL;
+	}
 	if (enable_therm_monitor) {
 		ret = regmap_update_bits(smb->regmap, CFG_THERM,
 					 CFG_THERM_MONITOR_DISABLED, 0);
@@ -741,6 +750,22 @@ static int smb347_hw_init(struct smb347_charger *smb)
 	if (ret < 0)
 		goto fail;
 
+	/*
+	 * The volatile copy holds what the last kernel wrote, and the NVM's
+	 * values come back after a power on reset of the chip: set both here.
+	 */
+	if (smb->complete_timer_off) {
+		ret = regmap_update_bits(smb->regmap, CFG_STAT, CFG_STAT_COMPLETE_TIMER_MASK,
+					 CFG_STAT_COMPLETE_TIMER_DISABLED);
+		if (ret < 0)
+			goto fail;
+	}
+	if (smb->therm_monitor_off) {
+		ret = regmap_set_bits(smb->regmap, CFG_THERM, CFG_THERM_MONITOR_DISABLED);
+		if (ret < 0)
+			goto fail;
+	}
+
 	/* If USB charging is disabled we put the USB in suspend mode */
 	if (!smb->use_usb) {
 		ret = regmap_update_bits(smb->regmap, CMD_A,
@@ -813,19 +838,34 @@ static void smb347_poll(struct work_struct *work)
 {
 	struct smb347_charger *smb = container_of(to_delayed_work(work),
 						  struct smb347_charger, poll_work);
+	unsigned int stat_c;
+	bool changed;
 	int ret;
 
 	ret = smb347_update_ps_status(smb);
 	if (ret < 0) {
 		dev_err_ratelimited(smb->dev, "input status read failed: %d\n", ret);
-	} else if (ret > 0) {
+		goto next;
+	}
+	changed = ret > 0;
+	if (changed)
 		smb347_start_stop_charging(smb);
+	/* a charge that ends or stops changes STAT_C, and nothing else would say so */
+	ret = regmap_read(smb->regmap, STAT_C, &stat_c);
+	if (ret < 0) {
+		dev_err_ratelimited(smb->dev, "charge status read failed: %d\n", ret);
+	} else {
+		changed |= stat_c != smb->poll_stat_c;
+		smb->poll_stat_c = stat_c;
+	}
+	if (changed) {
 		if (smb->use_mains)
 			power_supply_changed(smb->mains);
 		if (smb->use_usb)
 			power_supply_changed(smb->usb);
 	}
-	schedule_delayed_work(&smb->poll_work, SMB347_POLL_INTERVAL);
+next:
+	queue_delayed_work(system_freezable_wq, &smb->poll_work, SMB347_POLL_INTERVAL);
 }
 
 static irqreturn_t smb347_interrupt(int irq, void *data)
@@ -1305,6 +1345,12 @@ static void smb347_dt_parse_dev_info(struct smb347_charger *smb)
 	smb->use_usb = device_property_read_bool(dev, "summit,enable-usb-charging");
 	smb->use_usb_otg = device_property_read_bool(dev, "summit,enable-otg-charging");
 
+	/* Safety timer and thermistor input */
+	smb->complete_timer_off = device_property_read_bool(dev,
+							    "summit,disable-complete-charge-timer");
+	smb->therm_monitor_off = device_property_read_bool(dev,
+							   "summit,disable-thermistor-monitor");
+
 	/* Select charging control */
 	device_property_read_u32(dev, "summit,enable-charge-control",
 				 &smb->enable_control);
@@ -1622,7 +1668,7 @@ static int smb347_probe(struct i2c_client *client)
 		ret = devm_delayed_work_autocancel(dev, &smb->poll_work, smb347_poll);
 		if (ret)
 			return ret;
-		schedule_delayed_work(&smb->poll_work, SMB347_POLL_INTERVAL);
+		queue_delayed_work(system_freezable_wq, &smb->poll_work, SMB347_POLL_INTERVAL);
 	}
 
 	usb_rdev_cfg.dev = dev;

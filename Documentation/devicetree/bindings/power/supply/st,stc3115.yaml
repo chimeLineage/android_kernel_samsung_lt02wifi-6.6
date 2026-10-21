@@ -53,7 +53,6 @@ properties:
     maxItems: 7
 
   st,alarm-soc-percent:
-    $ref: /schemas/types.yaml#/definitions/uint32
     description: State of charge alarm level; 0 keeps the chip's.
 
   st,alarm-voltage-mv:

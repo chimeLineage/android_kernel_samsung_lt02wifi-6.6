@@ -145,6 +145,7 @@ struct stc3115 {
 	int therm_temp[THERM_MAX_POINTS];
 	int therm_points;
 	int therm_adc_now;
+	int therm_err;		/* the last read of it failed: TEMP and HEALTH say so */
 
 	u8 ram[STC3115_RAM_SIZE];
 
@@ -514,17 +515,26 @@ static int stc3115_read_thermistor(struct stc3115 *gg, int *temp)
 	return 0;
 }
 
+/* sec_battery's limits, with their recovery points */
+static void stc3115_update_health(struct stc3115 *gg)
+{
+	if (gg->rep_temperature >= TEMP_OVERHEAT)
+		gg->health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	else if (gg->rep_temperature <= TEMP_COLD)
+		gg->health = POWER_SUPPLY_HEALTH_COLD;
+	else if ((gg->health == POWER_SUPPLY_HEALTH_OVERHEAT &&
+		  gg->rep_temperature <= TEMP_OVERHEAT_RECOVERY) ||
+		 (gg->health == POWER_SUPPLY_HEALTH_COLD &&
+		  gg->rep_temperature >= TEMP_COLD_RECOVERY) ||
+		 gg->health == POWER_SUPPLY_HEALTH_UNKNOWN)
+		gg->health = POWER_SUPPLY_HEALTH_GOOD;
+}
+
 /* STC31xx_Task() and the vendor's STC31xx_Work() */
 static int stc3115_task(struct stc3115 *gg)
 {
-	int batt_temp = 0;
+	int batt_temp;
 	int ret;
-
-	if (gg->therm) {
-		ret = stc3115_read_thermistor(gg, &batt_temp);
-		if (ret)
-			return ret;
-	}
 
 	ret = stc3115_read_battery(gg);
 	if (ret)
@@ -620,18 +630,21 @@ static int stc3115_task(struct stc3115 *gg)
 	if (ret)
 		return ret;
 
-	if (gg->therm)
-		gg->rep_temperature = batt_temp;
-	if (gg->rep_temperature >= TEMP_OVERHEAT)
-		gg->health = POWER_SUPPLY_HEALTH_OVERHEAT;
-	else if (gg->rep_temperature <= TEMP_COLD)
-		gg->health = POWER_SUPPLY_HEALTH_COLD;
-	else if ((gg->health == POWER_SUPPLY_HEALTH_OVERHEAT &&
-		  gg->rep_temperature <= TEMP_OVERHEAT_RECOVERY) ||
-		 (gg->health == POWER_SUPPLY_HEALTH_COLD &&
-		  gg->rep_temperature >= TEMP_COLD_RECOVERY) ||
-		 gg->health == POWER_SUPPLY_HEALTH_UNKNOWN)
-		gg->health = POWER_SUPPLY_HEALTH_GOOD;
+	/*
+	 * The thermistor only reports: the gauge above runs on the chip's own
+	 * temperature, and goes on when the thermistor fails, which TEMP and
+	 * HEALTH then return instead of another sensor's value
+	 */
+	if (gg->therm) {
+		gg->therm_err = stc3115_read_thermistor(gg, &batt_temp);
+		if (gg->therm_err)
+			dev_err_ratelimited(&gg->client->dev, "battery thermistor read failed: %d\n",
+					    gg->therm_err);
+		else
+			gg->rep_temperature = batt_temp;
+	}
+	if (!gg->therm_err)
+		stc3115_update_health(gg);
 
 	/* STC31xx_Work(): no 0 % below 1 % until the voltage agrees, 4 times */
 	if (gg->rep_soc < 10) {
@@ -646,19 +659,40 @@ static int stc3115_task(struct stc3115 *gg)
 	return 0;
 }
 
+/* What a change of tells userspace at once, not at its next periodic read */
+struct stc3115_seen {
+	int soc;	/* % */
+	int temp;	/* C */
+	int health;
+	int therm_err;
+	bool online;
+};
+
+static void stc3115_seen(struct stc3115 *gg, struct stc3115_seen *seen)
+{
+	seen->soc = gg->rep_soc / 10;
+	seen->temp = gg->rep_temperature / 10;
+	seen->health = gg->health;
+	seen->therm_err = gg->therm_err;
+	seen->online = gg->online;
+}
+
 static void stc3115_work(struct work_struct *work)
 {
 	struct stc3115 *gg = container_of(to_delayed_work(work), struct stc3115, work);
-	int old_soc = gg->rep_soc, ret;
+	struct stc3115_seen before, after;
+	int ret;
 
 	mutex_lock(&gg->lock);
+	stc3115_seen(gg, &before);
 	ret = stc3115_task(gg);
+	stc3115_seen(gg, &after);
 	mutex_unlock(&gg->lock);
 	if (ret)
 		dev_err_ratelimited(&gg->client->dev, "gauge update failed: %d\n", ret);
-	else if (gg->rep_soc / 10 != old_soc / 10)
+	else if (memcmp(&before, &after, sizeof(before)))
 		power_supply_changed(gg->psy);
-	schedule_delayed_work(&gg->work, POLL_INTERVAL);
+	queue_delayed_work(system_freezable_wq, &gg->work, POLL_INTERVAL);
 }
 
 static int stc3115_get_status(struct stc3115 *gg)
@@ -685,7 +719,8 @@ static int stc3115_get_property(struct power_supply *psy,
 	mutex_lock(&gg->lock);
 	if (!gg->valid && psp != POWER_SUPPLY_PROP_PRESENT &&
 	    psp != POWER_SUPPLY_PROP_TECHNOLOGY) {
-		ret = -EAGAIN;
+		/* before the first round: what a uevent skips, not a failure */
+		ret = -ENODATA;
 		goto out;
 	}
 	switch (psp) {
@@ -696,7 +731,10 @@ static int stc3115_get_property(struct power_supply *psy,
 		val->intval = gg->online;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
-		val->intval = gg->online ? gg->health : POWER_SUPPLY_HEALTH_UNKNOWN;
+		if (gg->online && gg->therm_err)
+			ret = gg->therm_err;
+		else
+			val->intval = gg->online ? gg->health : POWER_SUPPLY_HEALTH_UNKNOWN;
 		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
@@ -717,7 +755,10 @@ static int stc3115_get_property(struct power_supply *psy,
 		val->intval = gg->avg_current * 1000;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
-		val->intval = gg->rep_temperature;
+		if (gg->therm_err)
+			ret = gg->therm_err;
+		else
+			val->intval = gg->rep_temperature;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 		val->intval = gg->cnom * 1000;
@@ -847,13 +888,27 @@ static int stc3115_hw_init(struct stc3115 *gg)
 		stc3115_init_ram(gg);
 		path = "RAM invalid, startup";
 		ret = stc3115_startup(gg);
-	} else if (status & STC3115_ST_RST) {
-		path = "chip reset, startup";
-		ret = stc3115_startup(gg);
 	} else {
-		path = gg->ram[RAM_GG_STATUS] == STC3115_GG_RUNNING ?
-		       "restore, state of charge from the RAM" : "restore";
-		ret = stc3115_restore(gg);
+		if (!gg->adaptive && ram_get16(gg, RAM_CC_CNF) != gg->cc_cnf) {
+			/*
+			 * Without the adaptive gains the characterisation's CC_cnf
+			 * holds: what an adaptive run left goes back (on 21/10 it
+			 * walked from 870 to 339 in a few hours here, clamped -9 %
+			 * at every mode change). VM_cnf is the temperature
+			 * compensation of the nominal one, redone at every start.
+			 */
+			dev_warn(dev, "CC_cnf back to the characterisation: %d -> %d\n",
+				 ram_get16(gg, RAM_CC_CNF), gg->cc_cnf);
+			ram_put16(gg, RAM_CC_CNF, gg->cc_cnf);
+		}
+		if (status & STC3115_ST_RST) {
+			path = "chip reset, startup";
+			ret = stc3115_startup(gg);
+		} else {
+			path = gg->ram[RAM_GG_STATUS] == STC3115_GG_RUNNING ?
+			       "restore, state of charge from the RAM" : "restore";
+			ret = stc3115_restore(gg);
+		}
 	}
 	if (ret)
 		return dev_err_probe(dev, ret, "%s failed\n", path);
@@ -901,7 +956,7 @@ static int stc3115_probe(struct i2c_client *client)
 	ret = devm_delayed_work_autocancel(&client->dev, &gg->work, stc3115_work);
 	if (ret)
 		return ret;
-	schedule_delayed_work(&gg->work, 0);
+	queue_delayed_work(system_freezable_wq, &gg->work, 0);
 	return 0;
 }
 
