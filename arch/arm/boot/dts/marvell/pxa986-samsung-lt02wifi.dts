@@ -18,6 +18,7 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/power/summit,smb347-charger.h>
 
 / {
 	model = "Samsung Galaxy Tab 3 7.0 Wi-Fi (SM-T210)";
@@ -142,6 +143,22 @@
 	};
 
 	/*
+	 * The 4000 mAh cell and how the vendor charges it from USB, the only
+	 * source told apart without the FSA9480 (charging_current_table,
+	 * board-lt02-battery.c:91, and smb358_charger.c): 500 mA in, 450 mA
+	 * fast charge (the SMB358 step at or below the vendor's 500), 450 mA
+	 * pre-charge, 200 mA termination, 4.2 V float.
+	 */
+	battery: battery {
+		compatible = "simple-battery";
+		charge-full-design-microamp-hours = <4000000>;
+		constant-charge-current-max-microamp = <500000>;
+		constant-charge-voltage-max-microvolt = <4200000>;
+		precharge-current-microamp = <450000>;
+		charge-term-current-microamp = <200000>;
+	};
+
+	/*
 	 * The STC3115 fuel gauge's bus, bit-banged on GPIO52 (SDA) and GPIO51
 	 * (SCL) at 3 us a half period, as the vendor's lt02_gpio_i2c6_device
 	 * (board-lt02-battery.c:847-861); the pads stay in their GPIO function
@@ -154,6 +171,30 @@
 		i2c-gpio,delay-us = <3>;
 		#address-cells = <1>;
 		#size-cells = <0>;
+
+		/*
+		 * stc3115_battery_data[0] (board-lt02-battery.c:474), the profile
+		 * whose OCV table the chip holds (read on 21/10): the ID 0x14 chip
+		 * takes OCVOffset2.
+		 */
+		fuel-gauge@70 {
+			compatible = "st,stc3115";
+			reg = <0x70>;
+			power-supplies = <&charger>;
+			shunt-resistor-micro-ohms = <10000>;
+			st,capacity-mah = <4000>;
+			st,cc-cnf = <870>;
+			st,vm-cnf = <422>;
+			st,alarm-soc-percent = <1>;
+			st,alarm-voltage-mv = <3400>;
+			st,relax-current-ma = <150>;
+			st,adaptive;
+			/* 0 2 66 21 -18 10 -1 1 1 -1 2 -2 -6 -6 -19 -25 */
+			st,ocv-offsets = /bits/ 8 <0x00 0x02 0x42 0x15 0xee 0x0a 0xff 0x01
+						   0x01 0xff 0x02 0xfe 0xfa 0xfa 0xed 0xe7>;
+			/* 0.1 % at 60, 40, 25, 10, 0, -10 and -20 C */
+			st,capacity-derating = <0 0 0 10 20 50 80>;
+		};
 	};
 };
 
@@ -297,6 +338,21 @@
 			/* CP_TIMERS2 and MPMU, for lt02_bootguard.deadline */
 			samsung,watchdog = <0xd4080000 0xd4050000>;
 			clocks = <&soc_clocks PXA988_CLK_RTC>;
+		};
+
+		/*
+		 * SMB358 charger (vendor sec-charger at 0x6A, board-lt02-battery.c
+		 * :871). No interrupt reaches the SoC (the vendor's chg_irq is
+		 * unset): smb347-charger polls the input. USBIN is the input the
+		 * vendor checks (INTERRUPT_STATUS_E bit 0, smb358_charger.c:276).
+		 */
+		charger: charger@6a {
+			compatible = "summit,smb358";
+			reg = <0x6a>;
+			monitored-battery = <&battery>;
+			summit,enable-usb-charging;
+			summit,enable-charge-control = <SMB3XX_CHG_ENABLE_SW>;
+			summit,usb-current-limit-microamp = <500000>;
 		};
 	};
 };

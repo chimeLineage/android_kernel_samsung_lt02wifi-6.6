@@ -387,6 +387,14 @@ config BATTERY_MAX17040
 
 	  Driver can be build as a module (max17040_battery).
 
+config BATTERY_STC3115
+	tristate "STMicroelectronics STC3115 fuel gauge"
+	depends on I2C
+	help
+	  Say Y to read the battery of a board with an STC3115 fuel gauge, as
+	  the Samsung Galaxy Tab 3 7.0 (SM-T210): the state of charge the chip
+	  computes, with ST's GasGauge algorithm on top as the vendor runs it.
+
 config BATTERY_MAX17042
 	tristate "Maxim MAX17042/17047/17050/8997/8966 family Fuel Gauge"
 	depends on I2C

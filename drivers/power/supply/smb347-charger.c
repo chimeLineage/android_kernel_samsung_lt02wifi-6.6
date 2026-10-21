@@ -9,6 +9,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -47,6 +48,8 @@
 #define CFG_FLOAT_VOLTAGE_FLOAT_MASK		0x3f
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_MASK	0xc0
 #define CFG_FLOAT_VOLTAGE_THRESHOLD_SHIFT	6
+#define CFG_CHARGE_CONTROL			0x04
+#define CFG_CHARGE_CONTROL_NO_AUTO_RECHARGE	BIT(7)
 #define CFG_STAT				0x05
 #define CFG_STAT_DISABLED			BIT(5)
 #define CFG_STAT_ACTIVE_HIGH			BIT(7)
@@ -225,6 +228,7 @@ struct smb347_charger {
 	bool			use_usb_otg;
 	unsigned int		enable_control;
 	unsigned int		inok_polarity;
+	struct delayed_work	poll_work;
 };
 
 enum smb_charger_chipid {
@@ -726,6 +730,17 @@ static int smb347_hw_init(struct smb347_charger *smb)
 	if (ret < 0)
 		goto fail;
 
+	/*
+	 * Nothing here restarts a finished charge, so the charger has to: a
+	 * vendor kernel that recharged in software (the SM-T210's sec_battery,
+	 * 3.4) leaves automatic recharge off in the volatile copy, and the
+	 * battery then drains on the charger after the first full charge.
+	 */
+	ret = regmap_update_bits(smb->regmap, CFG_CHARGE_CONTROL,
+				 CFG_CHARGE_CONTROL_NO_AUTO_RECHARGE, 0);
+	if (ret < 0)
+		goto fail;
+
 	/* If USB charging is disabled we put the USB in suspend mode */
 	if (!smb->use_usb) {
 		ret = regmap_update_bits(smb->regmap, CMD_A,
@@ -789,6 +804,28 @@ static int smb347_hw_init(struct smb347_charger *smb)
 fail:
 	smb347_set_writable(smb, false, false);
 	return ret;
+}
+
+/* With no interrupt line, the input status the interrupt would report */
+#define SMB347_POLL_INTERVAL	msecs_to_jiffies(2000)
+
+static void smb347_poll(struct work_struct *work)
+{
+	struct smb347_charger *smb = container_of(to_delayed_work(work),
+						  struct smb347_charger, poll_work);
+	int ret;
+
+	ret = smb347_update_ps_status(smb);
+	if (ret < 0) {
+		dev_err_ratelimited(smb->dev, "input status read failed: %d\n", ret);
+	} else if (ret > 0) {
+		smb347_start_stop_charging(smb);
+		if (smb->use_mains)
+			power_supply_changed(smb->mains);
+		if (smb->use_usb)
+			power_supply_changed(smb->usb);
+	}
+	schedule_delayed_work(&smb->poll_work, SMB347_POLL_INTERVAL);
 }
 
 static irqreturn_t smb347_interrupt(int irq, void *data)
@@ -1212,6 +1249,7 @@ static bool smb347_readable_reg(struct device *dev, unsigned int reg)
 	case CFG_CHARGE_CURRENT:
 	case CFG_CURRENT_LIMIT:
 	case CFG_FLOAT_VOLTAGE:
+	case CFG_CHARGE_CONTROL:
 	case CFG_STAT:
 	case CFG_PIN:
 	case CFG_THERM:
@@ -1579,6 +1617,13 @@ static int smb347_probe(struct i2c_client *client)
 	ret = smb347_irq_init(smb, client);
 	if (ret)
 		return ret;
+
+	if (smb->irq_unsupported) {
+		ret = devm_delayed_work_autocancel(dev, &smb->poll_work, smb347_poll);
+		if (ret)
+			return ret;
+		schedule_delayed_work(&smb->poll_work, SMB347_POLL_INTERVAL);
+	}
 
 	usb_rdev_cfg.dev = dev;
 	usb_rdev_cfg.driver_data = smb;
