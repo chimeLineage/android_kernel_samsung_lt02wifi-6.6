@@ -93,9 +93,10 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   fbcon). A permissive Android boot logs thousands of lines (logd copies each SELinux denial into
   the kernel log), and most U1 hard hangs came in the middle of such floods: 7 in ~18 runs of 200
   to 300 s. With ramoops write-combined (mem-type 0), fbcon released when the 17.1 init starts and
-  `ro.logd.auditd.dmesg=false` (the 17.1 `kernel66.rc`), 0 hangs in the next batch of 9 runs of
-  300 s each (`boot66/u1-1342b9dc9e06/ciclos.csv`, `lt02_bootguard.hold=1` keeping the deadline
-  past the boot). The mechanism of the hang itself is still unknown: what changed is the time spent
+  `ro.logd.auditd.dmesg=false` (the 17.1 `kernel66.rc`), 0 hangs in the next 17 runs, 16 of them to
+  the 300 s deadline and 15 with the boot completed (`boot66/u1-1342b9dc9e06/ciclos.csv`,
+  `lt02_bootguard.hold=1` keeping the deadline past the boot); at the old rate, 16 clean long runs
+  in a row had a 0.04% chance. The mechanism of the hang itself is still unknown: what changed is the time spent
   with interrupts off, not a fixed bug.
 
 ## The recommended options that matter here, and what U1 does with them
