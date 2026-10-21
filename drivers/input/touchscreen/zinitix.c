@@ -121,6 +121,17 @@
 #define MAX_SUPPORTED_FINGER_NUM		5
 
 #define CHIP_ON_DELAY				15 // ms
+#define CHIP_OFF_DELAY				50 // ms
+/*
+ * The reference driver's gaps (the SM-T210 vendor bt532_ts.c read_data()):
+ * the chip needs 50 us after the register select before the read, and 10 us
+ * after each transaction. Read sooner, it answered garbage status words and
+ * at times stopped in the middle of a byte, holding SDA low (21/10).
+ */
+#define DELAY_FOR_TRANSACTION			50 // us
+#define DELAY_FOR_POST_TRANSACTION		10 // us
+/* the vendor's bt532_power_sequence() tries again 3 times, CHIP_ON_DELAY apart */
+#define POWER_ON_SEQUENCE_RETRIES		3
 #define FIRMWARE_ON_DELAY			40 // ms
 
 struct point_coord {
@@ -158,10 +169,12 @@ static int zinitix_read_data(struct i2c_client *client,
 	ret = i2c_master_send(client, (u8 *)&reg_le, sizeof(reg_le));
 	if (ret != sizeof(reg_le))
 		return ret < 0 ? ret : -EIO;
+	udelay(DELAY_FOR_TRANSACTION);
 
 	ret = i2c_master_recv(client, (u8 *)values, length);
 	if (ret != length)
 		return ret < 0 ? ret : -EIO;
+	udelay(DELAY_FOR_POST_TRANSACTION);
 
 	return 0;
 }
@@ -174,6 +187,7 @@ static int zinitix_write_u16(struct i2c_client *client, u16 reg, u16 value)
 	ret = i2c_master_send(client, (u8 *)packet, sizeof(packet));
 	if (ret != sizeof(packet))
 		return ret < 0 ? ret : -EIO;
+	udelay(DELAY_FOR_POST_TRANSACTION);
 
 	return 0;
 }
@@ -186,6 +200,7 @@ static int zinitix_write_cmd(struct i2c_client *client, u16 reg)
 	ret = i2c_master_send(client, (u8 *)&reg_le, sizeof(reg_le));
 	if (ret != sizeof(reg_le))
 		return ret < 0 ? ret : -EIO;
+	udelay(DELAY_FOR_POST_TRANSACTION);
 
 	return 0;
 }
@@ -333,6 +348,12 @@ static void zinitix_report_finger(struct bt541_ts_data *bt541, int slot,
 
 	x = le16_to_cpu(p->x);
 	y = le16_to_cpu(p->y);
+	if (x >= bt541->prop.max_x + 1 || y >= bt541->prop.max_y + 1) {
+		dev_err_ratelimited(&bt541->client->dev,
+				    "finger %d at (%u, %u), off the %ux%u panel: dropped\n",
+				    slot, x, y, bt541->prop.max_x + 1, bt541->prop.max_y + 1);
+		return;
+	}
 
 	input_mt_slot(bt541->input_dev, slot);
 	if (input_mt_report_slot_state(bt541->input_dev, MT_TOOL_FINGER,
@@ -350,6 +371,37 @@ static void zinitix_report_finger(struct bt541_ts_data *bt541, int slot,
 	}
 }
 
+/*
+ * Point mode 0, as the vendor runs the BT532 (TOUCH_POINT_MODE 0 in its
+ * bt532_ts.c): 6 bytes a point, no minor width or angle, and a finger count
+ * where mode 2 has a mask. Read as mode 2, the SM-T210's BT532 gave
+ * coordinates past the panel (ABS_X 58493) and touches nobody made, often
+ * enough to abort every suspend (21/10).
+ */
+#define ZINITIX_MODE0_COORD_SIZE	6
+
+static int zinitix_read_mode0(struct bt541_ts_data *bt541, struct touch_event *ev)
+{
+	u8 buf[4 + MAX_SUPPORTED_FINGER_NUM * ZINITIX_MODE0_COORD_SIZE];
+	int error, i;
+
+	error = zinitix_read_data(bt541->client, ZINITIX_POINT_STATUS_REG, buf, sizeof(buf));
+	if (error)
+		return error;
+	ev->status = cpu_to_le16(buf[0] | buf[1] << 8);
+	for (i = 0; i < MAX_SUPPORTED_FINGER_NUM; i++) {
+		const u8 *c = &buf[4 + i * ZINITIX_MODE0_COORD_SIZE];
+
+		ev->point_coord[i].x = cpu_to_le16(c[0] | c[1] << 8);
+		ev->point_coord[i].y = cpu_to_le16(c[2] | c[3] << 8);
+		ev->point_coord[i].width = c[4];
+		ev->point_coord[i].sub_status = c[5];
+	}
+	/* every slot is looked at, by its own exist bit, as the vendor does */
+	ev->finger_mask = GENMASK(MAX_SUPPORTED_FINGER_NUM - 1, 0);
+	return 0;
+}
+
 static irqreturn_t zinitix_ts_irq_handler(int irq, void *bt541_handler)
 {
 	struct bt541_ts_data *bt541 = bt541_handler;
@@ -361,10 +413,34 @@ static irqreturn_t zinitix_ts_irq_handler(int irq, void *bt541_handler)
 
 	memset(&touch_event, 0, sizeof(struct touch_event));
 
-	error = zinitix_read_data(bt541->client, ZINITIX_POINT_STATUS_REG,
-				  &touch_event, sizeof(struct touch_event));
+	if (bt541->zinitix_mode == 0)
+		error = zinitix_read_mode0(bt541, &touch_event);
+	else
+		error = zinitix_read_data(bt541->client, ZINITIX_POINT_STATUS_REG,
+					  &touch_event, sizeof(struct touch_event));
 	if (error) {
 		dev_err(&client->dev, "Failed to read in touchpoint struct\n");
+		goto out;
+	}
+
+	/*
+	 * The vendor's checks before any point (bt532_touch_irq_handler()):
+	 * status 0 is the periodical interrupt, nothing to report; 0xffff and 1
+	 * are a chip that wants a reset; the error bit marks an invalid packet.
+	 * Points in such packets are whatever the buffer held.
+	 */
+	switch (le16_to_cpu(touch_event.status)) {
+	case 0:
+		goto out;
+	case 0xffff:
+	case 0x0001:
+		dev_err_ratelimited(&client->dev, "chip status %#06x, packet dropped\n",
+				    le16_to_cpu(touch_event.status));
+		goto out;
+	}
+	if (le16_to_cpu(touch_event.status) & BIT_ERROR) {
+		dev_err_ratelimited(&client->dev, "invalid point status %#06x, dropped\n",
+				    le16_to_cpu(touch_event.status));
 		goto out;
 	}
 
@@ -387,7 +463,7 @@ out:
 
 static int zinitix_start(struct bt541_ts_data *bt541)
 {
-	int error;
+	int error, retry;
 
 	error = regulator_bulk_enable(ARRAY_SIZE(bt541->supplies),
 				      bt541->supplies);
@@ -399,7 +475,18 @@ static int zinitix_start(struct bt541_ts_data *bt541)
 
 	msleep(CHIP_ON_DELAY);
 
-	error = zinitix_send_power_on_sequence(bt541);
+	/*
+	 * The chip can still hold the bus as it comes up (the SM-T210's BT532
+	 * 15 ms after its LDO, 21/10): the vendor driver sends the sequence
+	 * again, and so does this
+	 */
+	for (retry = 0; ; retry++) {
+		error = zinitix_send_power_on_sequence(bt541);
+		if (!error || retry == POWER_ON_SEQUENCE_RETRIES)
+			break;
+		dev_warn(&bt541->client->dev, "power-on sequence failed (%d), again\n", error);
+		msleep(CHIP_ON_DELAY);
+	}
 	if (error) {
 		dev_err(&bt541->client->dev,
 			"Error while sending power-on sequence: %d\n", error);
@@ -431,6 +518,8 @@ static int zinitix_stop(struct bt541_ts_data *bt541)
 			"Failed to disable regulators: %d\n", error);
 		return error;
 	}
+	/* the vendor's off time: an open right after a close finds the chip reset */
+	msleep(CHIP_OFF_DELAY);
 
 	return 0;
 }
@@ -548,13 +637,10 @@ static int zinitix_ts_probe(struct i2c_client *client)
 		bt541->zinitix_mode = DEFAULT_TOUCH_POINT_MODE;
 	}
 
-	if (bt541->zinitix_mode != 2) {
-		/*
-		 * If there are devices that don't support mode 2, support
-		 * for other modes (0, 1) will be needed.
-		 */
+	if (bt541->zinitix_mode != 0 && bt541->zinitix_mode != 2) {
+		/* mode 1 (an event flag in the header) is not decoded */
 		dev_err(&client->dev,
-			"Malformed zinitix,mode property, must be 2 (supplied: %d)\n",
+			"Malformed zinitix,mode property, must be 0 or 2 (supplied: %d)\n",
 			bt541->zinitix_mode);
 		return -EINVAL;
 	}

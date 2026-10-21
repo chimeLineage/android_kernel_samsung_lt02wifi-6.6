@@ -74,10 +74,11 @@ properties:
 
   zinitix,mode:
     description: Mode of reporting touch points. Some modes may not work
-      with a particular ts firmware for unknown reasons. Available modes are
-      1 and 2. Mode 2 is the default and preferred.
+      with a particular ts firmware for unknown reasons. Mode 2 is the
+      default and preferred; mode 0 (6 byte points) is the one the BT532 of
+      the Samsung SM-T210 reports correctly.
     $ref: /schemas/types.yaml#/definitions/uint32
-    enum: [1, 2]
+    enum: [0, 1, 2]
 
   touchscreen-size-x: true
   touchscreen-size-y: true
