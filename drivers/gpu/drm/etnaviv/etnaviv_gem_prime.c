@@ -14,6 +14,90 @@ MODULE_IMPORT_NS(DMA_BUF);
 
 static struct lock_class_key etnaviv_prime_lock_class;
 
+/*
+ * Exported buffers sync the CPU caches of a cached object around CPU access
+ * by the importer: the GPU writes past them, and a display that copies the
+ * frame with the CPU (simpledrm, drm_gem_fb_begin_cpu_access()) would read
+ * stale lines without the invalidate, or a write-combined buffer, which ARMv7
+ * reads uncached (the SM-T210's whole frame per commit, 21/10). The GPU's
+ * writes are waited for first: a line filled before they land would survive
+ * an earlier invalidate.
+ */
+static int etnaviv_gem_dmabuf_begin_cpu_access(struct dma_buf *dmabuf,
+					       enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = dmabuf->priv;
+	struct etnaviv_gem_object *etnaviv_obj = to_etnaviv_bo(obj);
+	long ret;
+
+	if (!(etnaviv_obj->flags & ETNA_BO_CACHED) || !etnaviv_obj->sgt)
+		return 0;
+
+	ret = dma_resv_wait_timeout(obj->resv, dma_resv_usage_rw(dir != DMA_FROM_DEVICE),
+				    true, MAX_SCHEDULE_TIMEOUT);
+	if (ret < 0)
+		return ret;
+
+	dma_sync_sgtable_for_cpu(obj->dev->dev, etnaviv_obj->sgt, dir);
+	return 0;
+}
+
+static int etnaviv_gem_dmabuf_end_cpu_access(struct dma_buf *dmabuf,
+					     enum dma_data_direction dir)
+{
+	struct drm_gem_object *obj = dmabuf->priv;
+	struct etnaviv_gem_object *etnaviv_obj = to_etnaviv_bo(obj);
+
+	if ((etnaviv_obj->flags & ETNA_BO_CACHED) && etnaviv_obj->sgt)
+		dma_sync_sgtable_for_device(obj->dev->dev, etnaviv_obj->sgt, dir);
+	return 0;
+}
+
+static const struct dma_buf_ops etnaviv_gem_dmabuf_ops = {
+	.cache_sgt_mapping = true,
+	.attach = drm_gem_map_attach,
+	.detach = drm_gem_map_detach,
+	.map_dma_buf = drm_gem_map_dma_buf,
+	.unmap_dma_buf = drm_gem_unmap_dma_buf,
+	.release = drm_gem_dmabuf_release,
+	.begin_cpu_access = etnaviv_gem_dmabuf_begin_cpu_access,
+	.end_cpu_access = etnaviv_gem_dmabuf_end_cpu_access,
+	.mmap = drm_gem_dmabuf_mmap,
+	.vmap = drm_gem_dmabuf_vmap,
+	.vunmap = drm_gem_dmabuf_vunmap,
+};
+
+struct dma_buf *etnaviv_gem_prime_export(struct drm_gem_object *obj, int flags)
+{
+	struct drm_device *dev = obj->dev;
+	struct dma_buf_export_info exp_info = {
+		.exp_name = KBUILD_MODNAME,
+		.owner = dev->driver->fops->owner,
+		.ops = &etnaviv_gem_dmabuf_ops,
+		.size = obj->size,
+		.flags = flags,
+		.priv = obj,
+		.resv = obj->resv,
+	};
+
+	return drm_gem_dmabuf_export(dev, &exp_info);
+}
+
+/* our own export comes back as the same object, as with the generic ops */
+struct drm_gem_object *etnaviv_gem_prime_import(struct drm_device *dev,
+						struct dma_buf *dma_buf)
+{
+	if (dma_buf->ops == &etnaviv_gem_dmabuf_ops) {
+		struct drm_gem_object *obj = dma_buf->priv;
+
+		if (obj->dev == dev) {
+			drm_gem_object_get(obj);
+			return obj;
+		}
+	}
+	return drm_gem_prime_import(dev, dma_buf);
+}
+
 struct sg_table *etnaviv_gem_prime_get_sg_table(struct drm_gem_object *obj)
 {
 	struct etnaviv_gem_object *etnaviv_obj = to_etnaviv_bo(obj);

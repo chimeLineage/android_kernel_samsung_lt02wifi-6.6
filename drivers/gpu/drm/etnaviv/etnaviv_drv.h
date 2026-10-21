@@ -58,6 +58,9 @@ struct sg_table *etnaviv_gem_prime_get_sg_table(struct drm_gem_object *obj);
 int etnaviv_gem_prime_vmap(struct drm_gem_object *obj, struct iosys_map *map);
 struct drm_gem_object *etnaviv_gem_prime_import_sg_table(struct drm_device *dev,
 	struct dma_buf_attachment *attach, struct sg_table *sg);
+struct dma_buf *etnaviv_gem_prime_export(struct drm_gem_object *obj, int flags);
+struct drm_gem_object *etnaviv_gem_prime_import(struct drm_device *dev,
+	struct dma_buf *dma_buf);
 int etnaviv_gem_prime_pin(struct drm_gem_object *obj);
 void etnaviv_gem_prime_unpin(struct drm_gem_object *obj);
 void *etnaviv_gem_vmap(struct drm_gem_object *obj);
