@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/misc/samsung,lt02-bootguard.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung Galaxy Tab 3 7.0 (SM-T210) boot guard
+
+maintainers:
+  - AO55 <AO55@dravee.dev>
+
+description: |
+  Sets the three markers the tablet's bootloader reads to boot the recovery
+  instead of the system (bit 0 of the 88PM800's register 0xef, the boot
+  reason in its USER_DATA3, "reco" in the RTC backup register RTC_BR0) from
+  probe until userspace reports a good boot, and can give the boot a deadline
+  on the CP_TIMERS2 watchdog. The driver header has the details.
+
+properties:
+  compatible:
+    const: samsung,lt02-bootguard
+
+  samsung,pmic:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: |
+      The 88PM800 node: the guard writes its base page, and reads its power
+      page, by address on the PMIC's bus.
+
+  samsung,rtc-br0:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Physical address of the RTC backup register RTC_BR0.
+
+  samsung,watchdog:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    items:
+      - description: CP_TIMERS2 base, the watchdog the restart uses
+      - description: MPMU base, which holds the watchdog's clock and reset
+    description: Needed for the boot deadline (lt02_bootguard.deadline).
+
+  clocks:
+    maxItems: 1
+    description: The RTC's APB clock, which RTC_BR0 needs and the bootloader leaves off.
+
+required:
+  - compatible
+  - samsung,pmic
+  - samsung,rtc-br0
+  - clocks
+
+additionalProperties: false
+
+examples:
+  - |
+    bootguard {
+        compatible = "samsung,lt02-bootguard";
+        samsung,pmic = <&pmic>;
+        samsung,rtc-br0 = <0xd4010014>;
+        samsung,watchdog = <0xd4080000 0xd4050000>;
+        clocks = <&soc_clocks 0>;
+    };

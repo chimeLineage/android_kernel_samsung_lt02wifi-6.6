@@ -47,12 +47,20 @@
  * the deadline, or within 60 s of a hang that stops the timer interrupt.
  * Registers from the samsung,watchdog property: the CP_TIMERS2 and MPMU bases.
  *
+ * In a system suspend the deadline pauses: s2idle freezes the tick, so the
+ * timer that clears the watchdog stops, and a sleep of more than a window
+ * would reset the tablet. The watchdog stops in the last suspend step
+ * (noirq) and counts again with the time that was left in the first resume
+ * step.
+ *
  * lt02_bootguard.hold=1 refuses the disarm, for test runs: the deadline then
  * runs to its end after the boot completed too, so a hang at any point of the
  * run still lands in TWRP and the run measures the whole deadline.
  *
- * This binds the PMIC base page (0x30 on the power I2C bus) by itself until
- * the 88pm800 MFD driver runs on this board; then it moves to its regmap.
+ * The 88pm800 MFD driver owns the PMIC (its interrupts, the power key); the
+ * guard reaches the base page and the power page by address on the PMIC's
+ * bus, both from the samsung,pmic node, so arming does not wait for that
+ * driver or fail with it: the guard only needs the bus.
  */
 
 #include <linux/clk.h>
@@ -65,10 +73,11 @@
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
+#include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/string.h>
 
-#define PM800_POWER_PAGE	0x31	/* the power page, next to the base page */
+#define PM800_POWER_PAGE	1	/* the power page, after the base page's address */
 #define PM800_BUCK1_VL0		0x3c	/* four BUCK1 levels, vendor dvfs-pxa988.c:236 */
 #define PM800_RECOVERY_REG	0xef
 #define PM800_RECOVERY		BIT(0)
@@ -106,8 +115,11 @@ static void __iomem *wdt, *mpmu;
 static bool deadline_running;		/* under bootguard_lock */
 static unsigned long deadline_end;	/* jiffies */
 static struct timer_list deadline_timer;
+static bool deadline_paused;		/* under bootguard_lock, in a suspend */
+static long deadline_left;		/* jiffies left when it paused */
 
-static struct i2c_client *bootguard_client;
+static struct i2c_adapter *bootguard_adap;	/* the PMIC's bus */
+static u16 bootguard_pmic;			/* its base page address */
 static void __iomem *rtc_br0;
 static u32 rtc_br0_saved;	/* RTC_BR0 before arming, put back on disarm */
 static u8 reason_saved;		/* 0xEA before arming, put back on disarm */
@@ -119,6 +131,25 @@ static int bootguard_armed;
  * failed on 6.6, stage D4); the vendor writes until it does (reset.c:358),
  * here for up to 100 ms.
  */
+/* A PMIC register, by address on its bus */
+static int pmic_read(u16 addr, u8 reg)
+{
+	union i2c_smbus_data data;
+	int ret;
+
+	ret = i2c_smbus_xfer(bootguard_adap, addr, 0, I2C_SMBUS_READ, reg,
+			     I2C_SMBUS_BYTE_DATA, &data);
+	return ret < 0 ? ret : data.byte;
+}
+
+static int pmic_write(u16 addr, u8 reg, u8 val)
+{
+	union i2c_smbus_data data = { .byte = val };
+
+	return i2c_smbus_xfer(bootguard_adap, addr, 0, I2C_SMBUS_WRITE, reg,
+			      I2C_SMBUS_BYTE_DATA, &data);
+}
+
 static int bootguard_rtc(u32 val)
 {
 	int i;
@@ -138,14 +169,14 @@ static int bootguard_update(u8 clear, u8 set)
 {
 	int val, ret;
 
-	val = i2c_smbus_read_byte_data(bootguard_client, PM800_RECOVERY_REG);
+	val = pmic_read(bootguard_pmic, PM800_RECOVERY_REG);
 	if (val < 0)
 		return val;
-	ret = i2c_smbus_write_byte_data(bootguard_client, PM800_RECOVERY_REG,
+	ret = pmic_write(bootguard_pmic, PM800_RECOVERY_REG,
 					(val & ~clear) | set);
 	if (ret)
 		return ret;
-	val = i2c_smbus_read_byte_data(bootguard_client, PM800_RECOVERY_REG);
+	val = pmic_read(bootguard_pmic, PM800_RECOVERY_REG);
 	if (val < 0)
 		return val;
 	if ((val & (clear | set)) != set)
@@ -158,10 +189,10 @@ static int bootguard_write(u8 reg, u8 val)
 {
 	int ret;
 
-	ret = i2c_smbus_write_byte_data(bootguard_client, reg, val);
+	ret = pmic_write(bootguard_pmic, reg, val);
 	if (ret)
 		return ret;
-	ret = i2c_smbus_read_byte_data(bootguard_client, reg);
+	ret = pmic_read(bootguard_pmic, reg);
 	if (ret < 0)
 		return ret;
 	return ret == val ? 0 : -EIO;
@@ -177,7 +208,7 @@ static int bootguard_markers(bool on, u8 ef_extra, int reason_off)
 	int ef, ret;
 
 	if (on && !bootguard_armed) {
-		ret = i2c_smbus_read_byte_data(bootguard_client, PM800_USER_DATA3);
+		ret = pmic_read(bootguard_pmic, PM800_USER_DATA3);
 		if (ret < 0)
 			return ret;
 		reason_saved = ret;
@@ -201,8 +232,8 @@ static int bootguard_markers(bool on, u8 ef_extra, int reason_off)
 static void bootguard_report(const char *what)
 {
 	pr_info("lt02_bootguard: %s (PMIC 0xEF=0x%02x 0xEA=0x%02x, RTC_BR0=0x%08x)\n", what,
-		i2c_smbus_read_byte_data(bootguard_client, PM800_RECOVERY_REG),
-		i2c_smbus_read_byte_data(bootguard_client, PM800_USER_DATA3), readl(rtc_br0));
+		pmic_read(bootguard_pmic, PM800_RECOVERY_REG),
+		pmic_read(bootguard_pmic, PM800_USER_DATA3), readl(rtc_br0));
 }
 
 /* Every watchdog register write takes the two-word key first */
@@ -297,7 +328,7 @@ static int bootguard_set(int on)
 {
 	int val;
 
-	if (!bootguard_client)
+	if (!bootguard_adap)
 		return -ENODEV;
 	mutex_lock(&bootguard_lock);
 	val = bootguard_markers(on, 0, -1);
@@ -376,61 +407,131 @@ static struct notifier_block bootguard_reboot_nb = {
  * AP DVC level that arch/arm/mach-mmp/pxa988.c prints, this is the core voltage
  * the CPU runs at before any driver touches it.
  */
-static void bootguard_report_vcore(struct i2c_client *client)
+static void bootguard_report_vcore(void)
 {
-	struct i2c_client *power;
 	int mv[4], i, val;
 
-	power = i2c_new_dummy_device(client->adapter, PM800_POWER_PAGE);
-	if (IS_ERR(power)) {
-		pr_err("lt02_bootguard: no PMIC power page: %ld\n", PTR_ERR(power));
-		return;
-	}
 	for (i = 0; i < 4; i++) {
-		val = i2c_smbus_read_byte_data(power, PM800_BUCK1_VL0 + i);
+		val = pmic_read(bootguard_pmic + PM800_POWER_PAGE, PM800_BUCK1_VL0 + i);
 		mv[i] = val < 0 ? val : ((val & 0x7f) * 125 + 6000 + 9) / 10;
 	}
-	i2c_unregister_device(power);
 	pr_info("lt02_bootguard: BUCK1 levels %d %d %d %d mV\n", mv[0], mv[1], mv[2], mv[3]);
 }
 
-static int bootguard_probe(struct i2c_client *client)
+/* The PMIC's bus and address, from its node; the bus may not be up yet */
+static int bootguard_find_pmic(struct device *dev)
 {
+	struct device_node *pmic, *bus;
+	u32 addr;
+	int ret;
+
+	pmic = of_parse_phandle(dev->of_node, "samsung,pmic", 0);
+	if (!pmic)
+		return dev_err_probe(dev, -EINVAL, "no samsung,pmic phandle\n");
+	ret = of_property_read_u32(pmic, "reg", &addr);
+	bus = of_get_parent(pmic);
+	of_node_put(pmic);
+	if (ret) {
+		of_node_put(bus);
+		return dev_err_probe(dev, ret, "PMIC node without reg\n");
+	}
+	bootguard_adap = of_find_i2c_adapter_by_node(bus);
+	of_node_put(bus);
+	if (!bootguard_adap)
+		return dev_err_probe(dev, -EPROBE_DEFER, "PMIC bus not registered yet\n");
+	bootguard_pmic = addr;
+	return 0;
+}
+
+static int bootguard_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
 	struct clk *clk;
 	u32 addr;
 	int ret;
 
-	bootguard_report_vcore(client);
-
-	clk = devm_clk_get_enabled(&client->dev, NULL);
-	if (IS_ERR(clk))
-		return dev_err_probe(&client->dev, PTR_ERR(clk), "no RTC clock\n");
-
-	ret = of_property_read_u32(client->dev.of_node, "samsung,rtc-br0", &addr);
+	ret = bootguard_find_pmic(dev);
 	if (ret)
-		return dev_err_probe(&client->dev, ret, "no samsung,rtc-br0 property\n");
-	rtc_br0 = devm_ioremap(&client->dev, addr, sizeof(u32));
-	if (!rtc_br0)
-		return dev_err_probe(&client->dev, -ENOMEM, "cannot map RTC_BR0 at 0x%08x\n", addr);
+		return ret;
+	bootguard_report_vcore();
+
+	clk = devm_clk_get_enabled(dev, NULL);
+	if (IS_ERR(clk)) {
+		ret = dev_err_probe(dev, PTR_ERR(clk), "no RTC clock\n");
+		goto err_adap;
+	}
+
+	ret = of_property_read_u32(dev->of_node, "samsung,rtc-br0", &addr);
+	if (ret) {
+		dev_err_probe(dev, ret, "no samsung,rtc-br0 property\n");
+		goto err_adap;
+	}
+	rtc_br0 = devm_ioremap(dev, addr, sizeof(u32));
+	if (!rtc_br0) {
+		ret = dev_err_probe(dev, -ENOMEM, "cannot map RTC_BR0 at 0x%08x\n", addr);
+		goto err_adap;
+	}
 
 	if (deadline) {
-		ret = bootguard_deadline_map(&client->dev);
+		ret = bootguard_deadline_map(dev);
 		if (ret)
-			return ret;
+			goto err_adap;
 		timer_setup(&deadline_timer, bootguard_deadline_tick, 0);
 	}
 
-	bootguard_client = client;
 	ret = bootguard_set(1);
 	if (ret) {
-		bootguard_client = NULL;
-		return dev_err_probe(&client->dev, ret,
-				     "not armed: a panic will boot the system again\n");
+		dev_err_probe(dev, ret, "not armed: a panic will boot the system again\n");
+		goto err_adap;
 	}
 	if (deadline)
 		bootguard_deadline_start();
+	/* the adapter stays referenced: the guard never unbinds */
 	return register_reboot_notifier(&bootguard_reboot_nb);
+
+err_adap:
+	i2c_put_adapter(bootguard_adap);
+	bootguard_adap = NULL;
+	return ret;
 }
+
+static int bootguard_suspend_noirq(struct device *dev)
+{
+	mutex_lock(&bootguard_lock);
+	if (deadline_running) {
+		del_timer_sync(&deadline_timer);
+		bootguard_wdt_write(TMR_WMER, 0);
+		deadline_left = max((long)(deadline_end - jiffies), (long)HZ);
+		deadline_paused = true;
+		pr_info("lt02_bootguard: suspend: deadline paused, %ld s left\n",
+			deadline_left / HZ);
+	}
+	mutex_unlock(&bootguard_lock);
+	return 0;
+}
+
+static int bootguard_resume_noirq(struct device *dev)
+{
+	mutex_lock(&bootguard_lock);
+	if (deadline_paused) {
+		deadline_end = jiffies + deadline_left;
+		bootguard_wdt_write(TMR_WMR,
+				    min(deadline_left, (long)WDT_WINDOW * HZ) * WDT_HZ / HZ);
+		bootguard_wdt_write(TMR_WCR, 1);
+		bootguard_wdt_write(TMR_WMER, WDT_COUNT | WDT_RESET);
+		if (deadline_left > WDT_WINDOW * HZ)
+			mod_timer(&deadline_timer, jiffies + WDT_KICK * HZ);
+		deadline_paused = false;
+		pr_info("lt02_bootguard: resume: deadline counting again, %ld s left\n",
+			deadline_left / HZ);
+	}
+	mutex_unlock(&bootguard_lock);
+	return 0;
+}
+
+static const struct dev_pm_ops bootguard_pm_ops = {
+	NOIRQ_SYSTEM_SLEEP_PM_OPS(bootguard_suspend_noirq, bootguard_resume_noirq)
+};
 
 static const struct of_device_id bootguard_of_match[] = {
 	{ .compatible = "samsung,lt02-bootguard" },
@@ -438,15 +539,16 @@ static const struct of_device_id bootguard_of_match[] = {
 };
 MODULE_DEVICE_TABLE(of, bootguard_of_match);
 
-static struct i2c_driver bootguard_driver = {
+static struct platform_driver bootguard_driver = {
 	.driver = {
 		.name = "lt02_bootguard",
 		.of_match_table = bootguard_of_match,
 		.suppress_bind_attrs = true,
+		.pm = pm_sleep_ptr(&bootguard_pm_ops),
 	},
 	.probe = bootguard_probe,
 };
-module_i2c_driver(bootguard_driver);
+module_platform_driver(bootguard_driver);
 
 MODULE_DESCRIPTION("SM-T210 boot guard: unfinished boots land in the recovery");
 MODULE_LICENSE("GPL");
