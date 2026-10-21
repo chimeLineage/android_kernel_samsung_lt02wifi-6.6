@@ -20,11 +20,15 @@
  * the bootloader treats as a normal one. Userspace disarms them once the boot
  * is good through /sys/module/lt02_bootguard/parameters/armed, the interface
  * the tablet's Lineage 17.1 userspace already uses on the vendor kernel, which
- * puts 0xEA and RTC_BR0 back as they were. A reboot keeps the vendor
- * semantics: "recovery" and "bootloader" arm the three, a restart disarms them
- * with 0xEA at "intended reset", a power off puts them back, and bit 1 of 0xEF
- * (the vendor's "charger server" flag) is set on every reboot that is not a
- * power off. The RTC_BR0 address comes from the samsung,rtc-br0 property.
+ * puts 0xEA and RTC_BR0 back as they were. Until then a restart, whatever its
+ * command, is an unfinished boot and keeps the three armed: otherwise a
+ * userspace that reboots by itself would boot again and again, each boot with
+ * a fresh deadline, and never reach TWRP. Once disarmed, a reboot keeps the
+ * vendor semantics: "recovery" and "bootloader" arm the three, a restart
+ * disarms them with 0xEA at "intended reset", a power off puts them back, and
+ * bit 1 of 0xEF (the vendor's "charger server" flag) is set on every reboot
+ * that is not a power off. The RTC_BR0 address comes from the samsung,rtc-br0
+ * property.
  *
  * The bootloader leaves the RTC's APB clock off (APBC_RTC 0x2, dumped by stage
  * D4), and RTC_BR0 then reads 0 whatever is written: the guard enables the
@@ -325,14 +329,18 @@ static int bootguard_reboot(struct notifier_block *nb, unsigned long code, void 
 {
 	const char *cmd = data;
 	bool recovery = cmd && (!strcmp(cmd, "recovery") || !strcmp(cmd, "bootloader"));
-	char what[48];
+	bool unfinished;
+	char what[80];
 	int val;
 
 	mutex_lock(&bootguard_lock);
-	val = bootguard_markers(recovery, code != SYS_POWER_OFF ? PM800_CHARGER_SERVER : 0,
+	unfinished = bootguard_armed && code == SYS_RESTART && !recovery;
+	val = bootguard_markers(recovery || unfinished,
+				code != SYS_POWER_OFF ? PM800_CHARGER_SERVER : 0,
 				code == SYS_RESTART ? PM800_BOOT_INTENDED : -1);
 	if (val >= 0) {
-		snprintf(what, sizeof(what), "reboot (%s)", cmd ? cmd : "");
+		snprintf(what, sizeof(what), "reboot (%s)%s", cmd ? cmd : "",
+			 unfinished ? " before the boot completed: to the recovery" : "");
 		bootguard_report(what);
 	}
 	mutex_unlock(&bootguard_lock);
