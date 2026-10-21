@@ -234,6 +234,15 @@ void __android_set_connected(struct android_uevent_opts *opts,
 	unsigned long flags;
 
 	spin_lock_irqsave(&opts_lock, flags);
+	/*
+	 * Only a configfs gadget has the android device and an initialised
+	 * work (android_device_create()); composite.c calls this for legacy
+	 * gadgets too, such as g_serial, whose zeroed work would be queued
+	 */
+	if (!opts->dev) {
+		spin_unlock_irqrestore(&opts_lock, flags);
+		return;
+	}
 	// Don't send the uevent if connected state is not changed
 	if (opts->connected != connected) {
 		opts->connected = connected;
@@ -248,6 +257,15 @@ void __android_set_configured(struct android_uevent_opts *opts,
 	unsigned long flags;
 
 	spin_lock_irqsave(&opts_lock, flags);
+	/*
+	 * Only a configfs gadget has the android device and an initialised
+	 * work (android_device_create()); composite.c calls this for legacy
+	 * gadgets too, such as g_serial, whose zeroed work would be queued
+	 */
+	if (!opts->dev) {
+		spin_unlock_irqrestore(&opts_lock, flags);
+		return;
+	}
 	// Don't send the uevent if configure state is not changed
 	if (opts->configured != configured) {
 		opts->configured = configured;
