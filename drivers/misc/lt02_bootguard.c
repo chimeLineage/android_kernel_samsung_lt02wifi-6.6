@@ -223,6 +223,11 @@ static void bootguard_deadline_tick(struct timer_list *t)
 
 	bootguard_wdt_write(TMR_WCR, 1);
 	if (left > WDT_WINDOW * HZ) {
+		/*
+		 * A dated line in the log ramoops leaves for TWRP: a hang between
+		 * two of them is placed to 20 s even when nothing else logs
+		 */
+		pr_info("lt02_bootguard: alive, %ld s to the deadline\n", left / HZ);
 		mod_timer(&deadline_timer, jiffies + WDT_KICK * HZ);
 		return;
 	}
