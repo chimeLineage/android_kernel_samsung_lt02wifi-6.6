@@ -9,7 +9,8 @@ resultado    D stages: "completo" when the init got to its reboot ("Restarting
              (a freeze the watchdog or someone reset), "sem_init" when no
              loop line came at all.
              The Android init of stage U1 (no loop lines, its own log lines):
-             "<stage>/<end>", the farthest of init1 (first stage started),
+             "<stage>/<end>", the farthest of init0 (the init logged a line),
+             init1 (first stage started),
              system (first stage mounted /system and switched root), init2
              (second stage started), zygote (zygote started), desarmada (the
              boot completed and disarmed the guard); and how the log ends:
@@ -40,12 +41,16 @@ GUARDA = re.compile(r'lt02_bootguard: armed \(PMIC 0xEF=0x[0-9a-f]*[13579bdf] 0x
 REBOOT = "reboot: Restarting system with command 'recovery'"
 # The 17.1 init, system/core/init: first_stage_init.cpp:182, switch_root.cpp:75,
 # init.cpp:687, service.cpp:962; the guard's report when the boot disarms it
-ETAPAS = [('init1', 'init: init first stage started!'),
+ETAPAS = [('init0', '] init: '),
+          ('init1', 'init: init first stage started!'),
           ('system', "init: Switching root to '/system'"),
           ('init2', 'init: init second stage started!'),
           ('zygote', "init: starting service 'zygote'"),
           ('desarmada', 'lt02_bootguard: disarmed')]
 RESTART = re.compile(r"reboot: Restarting system(?: with command '([^']*)')?")
+# The guard's reboot notifier logs before the kernel's own line, which a fast
+# reset can cut off the log (U1 teste-1, 21/10)
+GUARD_REBOOT = re.compile(r'lt02_bootguard: reboot \(([^)]*)\)')
 PRAZO = 'lt02_bootguard: boot deadline: '
 TEMPO = re.compile(r'^\[\s*(\d+)\.(\d{6})\]')
 
@@ -55,7 +60,7 @@ def resume_android(texto):
     for nome, marca in ETAPAS:
         if marca in texto:
             etapa = nome
-    reinicios = RESTART.findall(texto)
+    reinicios = RESTART.findall(texto) or GUARD_REBOOT.findall(texto)
     if reinicios:
         fim = 'reboot_' + (reinicios[-1] or 'sem_comando')
     elif 'Kernel panic - not syncing' in texto:

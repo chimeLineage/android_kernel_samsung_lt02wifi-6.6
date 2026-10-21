@@ -3,7 +3,8 @@
 # last_kmsg: a complete run with the guard armed, a run that stopped, a boot
 # with no loop line, warnings counted (the lockdep banner is not one), a guard
 # armed with only two markers taken as not armed; and U1 runs of the 17.1 init:
-# the deadline reached, the init's fatal reboot, a completed boot, a panic.
+# the deadline reached, the init's fatal reboot, a completed boot, a panic, an
+# init that aborts before its first stage with only the guard's reboot line.
 # usage: lt02/tools/test-resumo-ciclo.sh
 set -u
 K=$(cd "$(dirname "$0")/../.." && pwd)
@@ -57,5 +58,13 @@ confere "U1: boot completo desarma a guarda" "desarmada/teclas,200000,4,0,armada
 printf '%s\n' "$G2" "$I1" "$SR" '[    5.000000] init: Loading SELinux policy' \
     '[    5.500000] Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000100' > "$T/u1panic"
 confere "U1: panic no meio" "system/panic,5500,3,0,armada" "$T/u1panic"
+
+printf '%s\n' "$G2" '[    2.536090] Run /init as init process' \
+    '[    2.552313] init: mount("selinuxfs", "/sys/fs/selinux", "selinuxfs", 0, NULL) failed No such file or directory' \
+    '[    2.554485] init: Init encountered errors starting first stage, aborting' \
+    '[    2.561818] init: Reboot ending, jumping to kernel' \
+    '[    2.565023] lt02_bootguard: reboot (bootloader) (PMIC 0xEF=0x03 0xEA=0x20, RTC_BR0=0x7265636f)' > "$T/u1selinux"
+confere "U1: init aborta antes do primeiro estagio, reboot so na linha da guarda" \
+    "init0/reboot_bootloader,2565,3,0,armada" "$T/u1selinux"
 
 [ $falhas = 0 ] && echo PASSOU || { echo "FALHOU ($falhas)"; exit 1; }
