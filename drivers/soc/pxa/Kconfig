@@ -6,3 +6,14 @@ config PXA_SSP
 	tristate
 	help
 	  Enable support for PXA2xx SSP ports
+
+config PXA988_GC_POWER
+	bool "PXA988/PXA986 GPU power island"
+	depends on ARCH_MMP || COMPILE_TEST
+	depends on PM
+	select PM_GENERIC_DOMAINS
+	help
+	  The power island of the GC1000 GPU in the APMU of the Marvell
+	  PXA988 and PXA986, as a generic power domain for the etnaviv
+	  driver ("marvell,pxa988-gc-power"). Powered in hardware mode, as
+	  the vendor kernel does.
