@@ -95,6 +95,40 @@ most of them USB HID and game controller drivers this tablet does not need; the 
 - Not needed on this tablet: the USB HID, joystick and USB tablet drivers, the tracing and debug options
   (`KPROBES`, `SCHEDSTATS`, `PM_DEBUG`, ...), `F2FS_FS` (the partitions are ext4), `OVERLAY_FS`.
 
+## What allnoconfig drops (`lt02/tools/allno-drops.sh u1`)
+
+`lt02/build.sh` starts from allnoconfig, which answers n to every bool whatever its default and writes the
+string defaults of that all-n world, which olddefconfig then keeps. The Android configs above list what
+Android adds to a defconfig, not the defconfig defaults it takes for granted, so the requirement table
+cannot see these. Two of them stopped U1 boots on 21/10, each fixed in `u1.config`:
+
+- `CONFIG_LSM` without `selinux` (the DAC default): SELinux built but never started, and the 17.1 init
+  aborted when selinuxfs would not mount. Fixed in 20109657f.
+- `COMPAT_32BIT_TIME` (default y on 32-bit, `arch/Kconfig:1227`): the Android 10 bionic on ARM32 has
+  only the 32-bit time syscalls (futex, ppoll, nanosleep, clock_*), so they all returned ENOSYS and the
+  second stage init aborted. Fixed in ed92b8df8.
+
+`allno-drops.sh` builds the fragment over alldefconfig and lists what is on there and off in the stage
+(`lt02/tools/config-drops.py`, test `test-config-drops.sh`). For U1 at ed92b8df8 it lists 57, judged:
+
+- Not used by the 17.1: `PID_NS` and `UTS_NS` (no 17.1 rc asks for `namespace pid`, the zygote unshares
+  only the mount namespace, `com_android_internal_os_Zygote.cpp:689`, `:1356`), `DNOTIFY` (inotify is
+  on), `LEGACY_PTYS` (devpts is), `DEVPORT`, `HW_RANDOM` (no PXA988 RNG driver), `HWMON` and
+  `POWER_SUPPLY_HWMON`, `LDISC_AUTOLOAD`, `BLOCK_LEGACY_AUTOLOAD`.
+- Off on purpose: `COMPAT_BRK` (off randomises the heap start, as Android wants), `LEGACY_TIOCSTI`
+  (terminal input injection), `ATAGS` (the decompressor folds the Sbl's ATAGs into the DT through
+  `ARM_ATAG_DTB_COMPAT`; every 6.6 stage booted without the kernel parsing ATAGs).
+- Later, with their work: `INPUT_KEYBOARD` (the power and volume keys through gpio-keys, not in the DT
+  yet), `MQ_IOSCHED_DEADLINE` and `MQ_IOSCHED_KYBER` (without them the eMMC queue runs with "none";
+  a performance pass), `SLAB_MERGE_DEFAULT` (memory), `SYMBOLIC_ERRNAME` (error names in the log).
+- No hardware here: the PS/2 serio, keyboard and mouse drivers (`SERIO*`, `KEYBOARD_ATKBD`,
+  `MOUSE_PS2*`, `INPUT_MOUSE`, `INPUT_VIVALDIFMAP`), the HID vendor quirks (`HID_A4TECH` to
+  `HID_REDRAGON`), `INPUT_FF_MEMLESS`.
+- Build and menu switches with no effect on the image: `WERROR`, `STANDALONE`,
+  `PREVENT_FIRMWARE_BUILD`, `LOCALVERSION_AUTO`, `SECTION_MISMATCH_WARN_ONLY`, `LD_ORPHAN_WARN_LEVEL`,
+  `RUNTIME_TESTING_MENU`, `VIRTIO_MENU`, `VHOST_MENU`, `HAVE_OPTPROBES` (kprobes are off), and the ACK
+  ABI padding `ANDROID_KABI_RESERVE` and `ANDROID_VENDOR_OEM_DATA`.
+
 ## Requirement table (generated, `lt02/tools/android-reqs.py`)
 
 | symbol | Android 10 asks | asked in | 6.6 | u1 | verdict |
