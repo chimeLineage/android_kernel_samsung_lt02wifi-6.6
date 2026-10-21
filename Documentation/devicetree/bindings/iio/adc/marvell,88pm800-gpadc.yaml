@@ -10,36 +10,21 @@ maintainers:
   - AO55 <AO55@dravee.dev>
 
 description: |
-  The general purpose ADC of the 88PM800 PMIC, at its third I2C address
-  (the base address plus 2), as a device of its own. Channel 0 is GPADC0 and
-  channel 1 GPADC1, which gets the 31 uA bias current a thermistor needs.
+  The general purpose ADC of the 88PM800 PMIC, on its third I2C address (the
+  base address plus 2), which the PMIC's MFD driver owns: a child node of the
+  PMIC, without an address. Channel 0 is GPADC0 and channel 1 GPADC1, which
+  gets the 31 uA bias current a thermistor needs. See
+  ../../mfd/marvell,88pm800.yaml.
 
 properties:
   compatible:
     const: marvell,88pm800-gpadc
-
-  reg:
-    maxItems: 1
 
   "#io-channel-cells":
     const: 1
 
 required:
   - compatible
-  - reg
   - "#io-channel-cells"
 
 additionalProperties: false
-
-examples:
-  - |
-    i2c {
-        #address-cells = <1>;
-        #size-cells = <0>;
-
-        adc@32 {
-            compatible = "marvell,88pm800-gpadc";
-            reg = <0x32>;
-            #io-channel-cells = <1>;
-        };
-    };

@@ -128,6 +128,7 @@ static const struct resource rtc_resources[] = {
 static struct mfd_cell rtc_devs[] = {
 	{
 	 .name = "88pm80x-rtc",
+	 .of_compatible = "marvell,88pm80x-rtc",
 	 .num_resources = ARRAY_SIZE(rtc_resources),
 	 .resources = &rtc_resources[0],
 	 .id = -1,
@@ -145,6 +146,15 @@ static const struct mfd_cell onkey_devs[] = {
 	 .resources = &onkey_resources[0],
 	 .id = -1,
 	 },
+};
+
+/* the GPADC page's channels, for a child node that names them (88pm800-gpadc) */
+static const struct mfd_cell gpadc_devs[] = {
+	{
+	 .name = "88pm800-gpadc",
+	 .of_compatible = "marvell,88pm800-gpadc",
+	 .id = -1,
+	},
 };
 
 static const struct mfd_cell regulator_devs[] = {
@@ -507,6 +517,13 @@ static int device_800_init(struct pm80x_chip *chip,
 		goto out_dev;
 	}
 
+	ret = mfd_add_devices(chip->dev, 0, gpadc_devs, ARRAY_SIZE(gpadc_devs),
+			      NULL, 0, NULL);
+	if (ret) {
+		dev_err(chip->dev, "Failed to add gpadc subdev\n");
+		goto out_dev;
+	}
+
 	ret = device_rtc_init(chip, pdata);
 	if (ret) {
 		dev_err(chip->dev, "Failed to add rtc subdev\n");
@@ -592,9 +609,16 @@ static void pm800_remove(struct i2c_client *client)
 	pm80x_deinit();
 }
 
+static const struct of_device_id pm800_of_match[] = {
+	{ .compatible = "marvell,88pm800" },
+	{ }
+};
+MODULE_DEVICE_TABLE(of, pm800_of_match);
+
 static struct i2c_driver pm800_driver = {
 	.driver = {
 		.name = "88PM800",
+		.of_match_table = pm800_of_match,
 		.pm = pm_sleep_ptr(&pm80x_pm_ops),
 		},
 	.probe = pm800_probe,

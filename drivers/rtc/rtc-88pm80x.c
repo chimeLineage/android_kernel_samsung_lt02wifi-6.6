@@ -13,6 +13,7 @@
 #include <linux/regmap.h>
 #include <linux/mfd/core.h>
 #include <linux/mfd/88pm80x.h>
+#include <linux/of.h>
 #include <linux/rtc.h>
 
 #define PM800_RTC_COUNTER1		(0xD1)
@@ -32,6 +33,9 @@
 #define PM800_RTC_EXPIRE2_3		(0xDF)
 #define PM800_RTC_EXPIRE2_4		(0xE0)
 
+/* where Marvell's vendor kernels keep the base instead: marvell,base-in-user-data */
+#define PM800_USER_DATA2_1		(0xEB)
+
 #define PM800_POWER_DOWN_LOG1	(0xE5)
 #define PM800_POWER_DOWN_LOG2	(0xE6)
 
@@ -40,6 +44,7 @@ struct pm80x_rtc_info {
 	struct regmap *map;
 	struct rtc_device *rtc_dev;
 	struct device *dev;
+	unsigned int base_reg;	/* the 32-bit base the read only counter counts from */
 
 	int irq;
 };
@@ -101,7 +106,7 @@ static int pm80x_rtc_read_time(struct device *dev, struct rtc_time *tm)
 	struct pm80x_rtc_info *info = dev_get_drvdata(dev);
 	unsigned char buf[4];
 	unsigned long ticks, base, data;
-	regmap_raw_read(info->map, PM800_RTC_EXPIRE2_1, buf, 4);
+	regmap_raw_read(info->map, info->base_reg, buf, 4);
 	base = ((unsigned long)buf[3] << 24) | (buf[2] << 16) |
 		(buf[1] << 8) | buf[0];
 	dev_dbg(info->dev, "%x-%x-%x-%x\n", buf[0], buf[1], buf[2], buf[3]);
@@ -136,7 +141,7 @@ static int pm80x_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	buf[1] = (base >> 8) & 0xFF;
 	buf[2] = (base >> 16) & 0xFF;
 	buf[3] = (base >> 24) & 0xFF;
-	regmap_raw_write(info->map, PM800_RTC_EXPIRE2_1, buf, 4);
+	regmap_raw_write(info->map, info->base_reg, buf, 4);
 
 	return 0;
 }
@@ -148,7 +153,7 @@ static int pm80x_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 	unsigned long ticks, base, data;
 	int ret;
 
-	regmap_raw_read(info->map, PM800_RTC_EXPIRE2_1, buf, 4);
+	regmap_raw_read(info->map, info->base_reg, buf, 4);
 	base = ((unsigned long)buf[3] << 24) | (buf[2] << 16) |
 		(buf[1] << 8) | buf[0];
 	dev_dbg(info->dev, "%x-%x-%x-%x\n", buf[0], buf[1], buf[2], buf[3]);
@@ -177,7 +182,7 @@ static int pm80x_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alrm)
 
 	regmap_update_bits(info->map, PM800_RTC_CONTROL, PM800_ALARM1_EN, 0);
 
-	regmap_raw_read(info->map, PM800_RTC_EXPIRE2_1, buf, 4);
+	regmap_raw_read(info->map, info->base_reg, buf, 4);
 	base = ((unsigned long)buf[3] << 24) | (buf[2] << 16) |
 		(buf[1] << 8) | buf[0];
 	dev_dbg(info->dev, "%x-%x-%x-%x\n", buf[0], buf[1], buf[2], buf[3]);
@@ -279,6 +284,17 @@ static int pm80x_rtc_probe(struct platform_device *pdev)
 	info->dev = &pdev->dev;
 	dev_set_drvdata(&pdev->dev, info);
 
+	/*
+	 * The time is a base plus the PMIC's counter, and each kernel keeps the
+	 * base somewhere: this driver in the second alarm's registers, Marvell's
+	 * vendor kernels in USER_DATA2 to 5. On a board that still boots one
+	 * (a recovery, say) the base has to be the same one, or each kernel
+	 * keeps its own time.
+	 */
+	info->base_reg = PM800_RTC_EXPIRE2_1;
+	if (node && of_property_read_bool(node, "marvell,base-in-user-data"))
+		info->base_reg = PM800_USER_DATA2_1;
+
 	info->rtc_dev = devm_rtc_allocate_device(&pdev->dev);
 	if (IS_ERR(info->rtc_dev))
 		return PTR_ERR(info->rtc_dev);
@@ -294,6 +310,12 @@ static int pm80x_rtc_probe(struct platform_device *pdev)
 	info->rtc_dev->ops = &pm80x_rtc_ops;
 	info->rtc_dev->range_max = U32_MAX;
 
+	/*
+	 * Before the registration, which gives the class device its wakealarm
+	 * attribute only for a parent that can wake the system
+	 */
+	device_init_wakeup(&pdev->dev, 1);
+
 	ret = devm_rtc_register_device(info->rtc_dev);
 	if (ret)
 		goto out_rtc;
@@ -307,8 +329,6 @@ static int pm80x_rtc_probe(struct platform_device *pdev)
 
 	/* remember whether this power up is caused by PMIC RTC or not */
 	info->rtc_dev->dev.platform_data = &pdata->rtc_wakeup;
-
-	device_init_wakeup(&pdev->dev, 1);
 
 	return 0;
 out_rtc:

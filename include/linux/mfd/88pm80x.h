@@ -340,27 +340,48 @@ static inline void pm80x_free_irq(struct pm80x_chip *pm80x, int irq, void *data)
 }
 
 #ifdef CONFIG_PM
+/*
+ * A cell's IRQ resource is its index in the PMIC's regmap IRQ chip, not a
+ * Linux IRQ: platform_get_irq() refuses the power key's, 0, and its -EINVAL
+ * went into set_bit() as a bit number, a write far outside wu_flag.
+ */
+static inline int pm80x_dev_irq_bit(struct device *dev)
+{
+	struct resource *res = platform_get_resource(to_platform_device(dev),
+						     IORESOURCE_IRQ, 0);
+
+	if (!res || res->start >= BITS_PER_LONG) {
+		dev_err(dev, "no PMIC interrupt to wake from\n");
+		return -EINVAL;
+	}
+	return res->start;
+}
+
 static inline int pm80x_dev_suspend(struct device *dev)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-	struct pm80x_chip *chip = dev_get_drvdata(pdev->dev.parent);
-	int irq = platform_get_irq(pdev, 0);
+	struct pm80x_chip *chip = dev_get_drvdata(dev->parent);
+	int bit;
 
-	if (device_may_wakeup(dev))
-		set_bit(irq, &chip->wu_flag);
-
+	if (!device_may_wakeup(dev))
+		return 0;
+	bit = pm80x_dev_irq_bit(dev);
+	if (bit < 0)
+		return bit;
+	set_bit(bit, &chip->wu_flag);
 	return 0;
 }
 
 static inline int pm80x_dev_resume(struct device *dev)
 {
-	struct platform_device *pdev = to_platform_device(dev);
-	struct pm80x_chip *chip = dev_get_drvdata(pdev->dev.parent);
-	int irq = platform_get_irq(pdev, 0);
+	struct pm80x_chip *chip = dev_get_drvdata(dev->parent);
+	int bit;
 
-	if (device_may_wakeup(dev))
-		clear_bit(irq, &chip->wu_flag);
-
+	if (!device_may_wakeup(dev))
+		return 0;
+	bit = pm80x_dev_irq_bit(dev);
+	if (bit < 0)
+		return bit;
+	clear_bit(bit, &chip->wu_flag);
 	return 0;
 }
 #endif

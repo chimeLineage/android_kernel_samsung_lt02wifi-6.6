@@ -67,6 +67,7 @@ static int pm80x_onkey_probe(struct platform_device *pdev)
 
 	struct pm80x_chip *chip = dev_get_drvdata(pdev->dev.parent);
 	struct pm80x_onkey_info *info;
+	struct resource *res;
 	int err;
 
 	info = kzalloc(sizeof(struct pm80x_onkey_info), GFP_KERNEL);
@@ -75,7 +76,13 @@ static int pm80x_onkey_probe(struct platform_device *pdev)
 
 	info->pm80x = chip;
 
-	info->irq = platform_get_irq(pdev, 0);
+	/*
+	 * The 88pm800 MFD hands its cells the index in its regmap IRQ chip,
+	 * which pm80x_request_irq() maps, not a Linux IRQ: the power key's is
+	 * 0 (PM800_IRQ_ONKEY), which platform_get_irq() refuses as invalid.
+	 */
+	res = platform_get_resource(pdev, IORESOURCE_IRQ, 0);
+	info->irq = res ? res->start : -ENXIO;
 	if (info->irq < 0) {
 		err = -EINVAL;
 		goto out;
