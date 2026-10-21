@@ -45,6 +45,10 @@ the vendor clears `APBC_FNCLKSEL(7)`, three bits).
 | `sdh3_mix` (no ID) | APMU + 0x0e0 | source b6 = 0, divider b8-10 = 1 | 208 MHz | parent of `sdh3_clk` | regs-apmu.h:56 (`APMU_SDH2` for PXA988); clock-pxa988.c:1110-1128 ("Emmc 208M") |
 | `sdh3_clk` (43) | APMU + 0x0e0 | b1 + b4 | 208 MHz | "io" of the eMMC host at 0xd4281000 | clock-pxa988.c:981, :1038 |
 | `usb_clk` (44) | APMU + 0x05c | b3 AXI clock, b0 out of reset; on 0x9, off 0x0 | none (bus clock) | the USB device controller at 0xd4208000 | regs-apmu.h:40; clock-pxa988.c:3013-3028, :3346 ("UDCCLK"); 0x9 on 3.4 with the gadget up (TWRP) |
+| `gc_mix` (no ID) | APMU + 0x0cc | source b6-7 (0 pll1_416, 1 pll1_624; 2-3 PLL2, not modelled), divider b12-14 (value + 1), change request b15 | as found: 416 / 2 = 208 MHz from the bootloader | parent of `gc_clk` | clock-pxa988.c:1486-1500, :1829-1844, mux periph_mux_sel :1130-1135 |
+| `gc_clk` (45) | APMU + 0x0cc | b4 function + b5 AHB register clocks | 208 MHz (the vendor runs 156-624 MHz, 156 idle: APMU_GC 0x00163840 on 3.4) | "core" of the GC1000 at 0xc0400000 | `gc_clk_enable()` :1737 |
+| `gc_bus_mix` (no ID) | APMU + 0x0cc | source b20-21, divider b17-19, change request b16 | 208 MHz from the bootloader | parent of `gc_bus_clk` | clock-pxa988.c:1496-1500, :1614-1625 |
+| `gc_bus_clk` (46) | APMU + 0x0cc | b3 AXI clock | 208 MHz | "bus" of the GC1000 | `gc_aclk_enable()`, clock-pxa988.c:1546 |
 
 Vendor numbering: the device table counts UARTs, I2C, PWM and SD hosts as
 the DT does (pxa988.c:834-846: uart1 0xd4017000, pwm4 0xd401ac00, sdh1-3);
@@ -73,9 +77,13 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
 - Nothing is disabled for being unused: APB clocks have no `is_enabled`,
   the gates are `CLK_IGNORE_UNUSED`. The bootloader's state stays until a
   driver takes the clock.
-- The driver ends with `pxa988-clk: 21 clocks registered` in the log (the
-  21 IDs of the table above); a smaller number comes with a
-  `failed to register` line naming the clock.
+- The driver ends with `pxa988-clk: 24 clocks registered` in the log (the
+  24 IDs of the table above, 2026-10-21 with the GPU clocks); a smaller number
+  comes with a `failed to register` line naming the clock.
+- The GPU clocks keep the rates the bootloader left (208 MHz both): the
+  vendor changes them with a frequency change request while the GPU power
+  island is on (`gc_clk_enable()` sets the request after the enables), and the
+  island is the power domain's (`drivers/pmdomain/marvell/pxa988-gc-power.c`).
 - The timer clock is enabled from `time_init()`, before
   `calibrate_delay()`: the 10 us steps of the enable sequence are much
   shorter there. The vendor `pxa988_timer_init()` writes the register

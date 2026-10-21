@@ -86,6 +86,29 @@
 			#clock-cells = <1>;
 		};
 
+		/*
+		 * GPU power island: APMU_GC and the power block (vendor
+		 * pxa988.c:163-200, regs-apmu.h:48, :106-108)
+		 */
+		gc_power: power-controller@d42828cc {
+			compatible = "marvell,pxa988-gc-power";
+			reg = <0xd42828cc 0x4>,
+			      <0xd42828d8 0x1c>;
+			#power-domain-cells = <0>;
+		};
+
+		/* GC1000 rev 5037, vendor gpu_mem.c:56 ("988"), IRQ_PXA988_GPU */
+		gpu: gpu@c0400000 {
+			compatible = "vivante,gc";
+			reg = <0xc0400000 0x2000>;
+			interrupts = <GIC_SPI 8 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&soc_clocks PXA988_CLK_GC>,
+				 <&soc_clocks PXA988_CLK_GC_BUS>;
+			clock-names = "core", "bus";
+			power-domains = <&gc_power>;
+			status = "disabled";
+		};
+
 		apb@d4000000 {
 			compatible = "simple-bus";
 			#address-cells = <1>;

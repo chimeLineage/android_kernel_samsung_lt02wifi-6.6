@@ -123,6 +123,11 @@
 	status = "okay";
 };
 
+/* the GC1000 for etnaviv: Mesa in the 17.1 userspace (lt02/ANDROID10.md) */
+&gpu {
+	status = "okay";
+};
+
 &usb {
 	status = "okay";
 };
