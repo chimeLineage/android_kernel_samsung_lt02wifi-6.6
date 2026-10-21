@@ -24,6 +24,8 @@
 	cpus {
 		#address-cells = <1>;
 		#size-cells = <0>;
+		/* arch/arm/mach-mmp/pxa988.c: CIU warm reset vector, APMU core resets */
+		enable-method = "marvell,pxa988-smp";
 
 		cpu@0 {
 			compatible = "arm,cortex-a9";
@@ -50,6 +52,19 @@
 		scu: scu@d1dfe000 {
 			compatible = "arm,cortex-a9-scu";
 			reg = <0xd1dfe000 0x100>;
+		};
+
+		/*
+		 * The private timer of each Cortex-A9, one clock event per core
+		 * (the APB timer serves CPU0 only). It counts PERIPHCLK, core/8 at
+		 * the bootloader's 1205 MHz (APMU_CC2 peri_clk_div 1, vendor
+		 * acpuclock-pxa988.c:1020): no clock given, the driver calibrates
+		 * it against jiffies.
+		 */
+		twd: timer@d1dfe600 {
+			compatible = "arm,cortex-a9-twd-timer";
+			reg = <0xd1dfe600 0x20>;
+			interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_EDGE_RISING)>;
 		};
 
 		gic: interrupt-controller@d1dff000 {

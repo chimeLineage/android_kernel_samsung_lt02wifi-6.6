@@ -29,7 +29,7 @@
 		 * arguments of ours, and its ATAG_CMDLINE is appended after them
 		 * (CONFIG_ARM_ATAG_DTB_COMPAT_CMDLINE_EXTEND on a direct boot).
 		 */
-		bootargs = "console=tty0 loglevel=7 nosmp rdinit=/init";
+		bootargs = "console=tty0 loglevel=7 rdinit=/init";
 
 		/*
 		 * The panel keeps scanning the framebuffer the bootloader and

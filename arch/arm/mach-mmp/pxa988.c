@@ -18,6 +18,7 @@
 #include <linux/reboot.h>
 #include <asm/mach/arch.h>
 #include <asm/hardware/cache-l2x0.h>
+#include <asm/smp.h>
 #include <asm/smp_scu.h>
 
 /*
@@ -81,8 +82,8 @@
  * while the kernel runs with the SMP bit of ACTLR set. The vendor 3.4 kernel
  * enables it in platform_smp_prepare_cpus() (platsmp.c:202; SCU_CTRL 0x21 on
  * the board, read from TWRP); mainline does that only from SMP operations,
- * which this machine does not have yet. Done here, the first machine hook
- * that can map it.
+ * whose smp_prepare_cpus this machine leaves out. Done here, the first
+ * machine hook that can map it, so it also holds with nosmp.
  */
 static void __init pxa988_init_scu(void)
 {
@@ -210,6 +211,60 @@ static int __init pxa988_restart_init(void)
 	return 0;
 }
 arch_initcall(pxa988_restart_init);
+
+/*
+ * The second Cortex-A9. The vendor 3.4 points the warm reset vector of the CIU
+ * at the entry the core's boot ROM jumps to (reset-pxa988.c:137) and then
+ * takes the core out of the core, debug and watchdog resets it sits in from
+ * power-on (pxa_cpu_reset(), reset-pxa988.c:37-51: APMU_CC2_AP 0x00d00001 on
+ * the board, read on 6.6). The 6.6 ARMv7 setup invalidates the L1 of a
+ * Cortex-A9 itself (proc-v7.S __v7_ca9mp_setup), which the vendor's own entry
+ * did before secondary_startup. Both cores idle with their APMU idle config
+ * at 0 (no power down on WFI, read on 6.6), so a plain GIC IPI wakes them;
+ * the vendor's extra APMU wakeup per IPI (platsmp.c:143) is for the low power
+ * states this kernel does not use.
+ */
+#define CIU_PHYS		0xd4282c00	/* include/mach/addr-map.h */
+#define CIU_CA9_WARM_RESET_VECTOR 0xd8		/* include/mach/regs-ciu.h:68 */
+#define APMU_PHYS		0xd4282800
+#define APMU_CC2_AP		0x100		/* include/mach/regs-apmu.h:47 */
+#define APMU_CPU1_RESETS	(BIT(20) | BIT(22) | BIT(23))	/* reset-pxa988.h:20-22 */
+
+static int pxa988_boot_secondary(unsigned int cpu, struct task_struct *idle)
+{
+	void __iomem *ciu = ioremap(CIU_PHYS, 0x100);
+	void __iomem *apmu = ioremap(APMU_PHYS, 0x200);
+	u32 cc2;
+	int ret = 0;
+
+	if (!ciu || !apmu) {
+		pr_err("pxa988: cannot map the CIU or the APMU, CPU%u stays down\n", cpu);
+		ret = -ENOMEM;
+		goto out;
+	}
+	cc2 = readl(apmu + APMU_CC2_AP);
+	if (cpu != 1 || !(cc2 & APMU_CPU1_RESETS)) {
+		/* no hotplug: CPU1 runs once, out of the reset it powered on in */
+		pr_err("pxa988: CPU%u not in reset (APMU_CC2_AP 0x%08x), not started\n", cpu, cc2);
+		ret = -EBUSY;
+		goto out;
+	}
+	writel(__pa_symbol(secondary_startup_arm), ciu + CIU_CA9_WARM_RESET_VECTOR);
+	writel(cc2 & ~APMU_CPU1_RESETS, apmu + APMU_CC2_AP);
+	pr_info("pxa988: CPU%u out of reset (APMU_CC2_AP 0x%08x -> 0x%08x)\n", cpu, cc2,
+		readl(apmu + APMU_CC2_AP));
+out:
+	if (ciu)
+		iounmap(ciu);
+	if (apmu)
+		iounmap(apmu);
+	return ret;
+}
+
+static const struct smp_operations pxa988_smp_ops __initconst = {
+	.smp_boot_secondary	= pxa988_boot_secondary,
+};
+CPU_METHOD_OF_DECLARE(pxa988_smp, "marvell,pxa988-smp", &pxa988_smp_ops);
 
 static const char *const pxa988_dt_board_compat[] __initconst = {
 	"marvell,pxa988",
