@@ -88,6 +88,14 @@
 #define TEMP_MIN_ADJ		(-5)	/* C, no gain adjustment below */
 #define DELTA_TEMP		30	/* 0.1 C, voltage mode recompensation */
 #define POLL_INTERVAL		msecs_to_jiffies(10000)
+/*
+ * Battery health from the temperature, 0.1 C, with the vendor's hysteresis
+ * (temp_*_threshold_normal and temp_*_recovery_normal, board-lt02-battery.c)
+ */
+#define TEMP_OVERHEAT		600
+#define TEMP_OVERHEAT_RECOVERY	420
+#define TEMP_COLD		(-50)
+#define TEMP_COLD_RECOVERY	0
 
 #define NTEMP			STC3115_NTEMP
 /* 60 C down to -20 C, the order of the vendor's tables */
@@ -147,6 +155,7 @@ struct stc3115 {
 	int avg_voltage, avg_current, avg_temperature, avg_soc;
 	int acc_voltage, acc_current, acc_temperature, acc_soc;
 	int low_voltage_count;
+	int health;
 	bool online;
 	bool valid;
 
@@ -573,6 +582,17 @@ static int stc3115_task(struct stc3115 *gg)
 	if (ret)
 		return ret;
 
+	if (gg->rep_temperature >= TEMP_OVERHEAT)
+		gg->health = POWER_SUPPLY_HEALTH_OVERHEAT;
+	else if (gg->rep_temperature <= TEMP_COLD)
+		gg->health = POWER_SUPPLY_HEALTH_COLD;
+	else if ((gg->health == POWER_SUPPLY_HEALTH_OVERHEAT &&
+		  gg->rep_temperature <= TEMP_OVERHEAT_RECOVERY) ||
+		 (gg->health == POWER_SUPPLY_HEALTH_COLD &&
+		  gg->rep_temperature >= TEMP_COLD_RECOVERY) ||
+		 gg->health == POWER_SUPPLY_HEALTH_UNKNOWN)
+		gg->health = POWER_SUPPLY_HEALTH_GOOD;
+
 	/* STC31xx_Work(): no 0 % below 1 % until the voltage agrees, 4 times */
 	if (gg->rep_soc < 10) {
 		if (gg->rep_voltage < 3400)
@@ -635,6 +655,9 @@ static int stc3115_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PRESENT:
 		val->intval = gg->online;
 		break;
+	case POWER_SUPPLY_PROP_HEALTH:
+		val->intval = gg->online ? gg->health : POWER_SUPPLY_HEALTH_UNKNOWN;
+		break;
 	case POWER_SUPPLY_PROP_TECHNOLOGY:
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 		break;
@@ -670,6 +693,7 @@ out:
 static const enum power_supply_property stc3115_props[] = {
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_PRESENT,
+	POWER_SUPPLY_PROP_HEALTH,
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
