@@ -87,6 +87,17 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   ARGB8888, alpha ignored, which is what Android composes in. With all of it the 17.1 reached
   `sys.boot_completed=1` on 21/10 (`boot66/u1-f67e910151a2/teste-4`, 134 s).
 
+- **The consoles and the hard hangs**: every printk line goes through each console with interrupts
+  off. fbcon on simpledrm took ~13 ms a line and the ramoops console, as a device mapping, ~5 ms
+  (3000 `/dev/kmsg` lines: 58 s; 20 s without fbcon; 2.4 s with ramoops write-combined and no
+  fbcon). A permissive Android boot logs thousands of lines (logd copies each SELinux denial into
+  the kernel log), and most U1 hard hangs came in the middle of such floods: 7 in ~18 runs of 200
+  to 300 s. With ramoops write-combined (mem-type 0), fbcon released when the 17.1 init starts and
+  `ro.logd.auditd.dmesg=false` (the 17.1 `kernel66.rc`), 0 hangs in the next batch of 9 runs of
+  300 s each (`boot66/u1-1342b9dc9e06/ciclos.csv`, `lt02_bootguard.hold=1` keeping the deadline
+  past the boot). The mechanism of the hang itself is still unknown: what changed is the time spent
+  with interrupts off, not a fixed bug.
+
 ## The recommended options that matter here, and what U1 does with them
 
 - On in U1 (`u1.config`, "Android 10 recommended" block): `INPUT_EVDEV` (Android reads touch and keys
