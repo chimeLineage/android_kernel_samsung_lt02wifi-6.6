@@ -75,4 +75,52 @@ static inline int stc3115_compensate_soc_at(int value, int temp, const int *temp
 	return v > STC3115_MAX_SOC ? STC3115_MAX_SOC : v;
 }
 
+/*
+ * The thermistor, as the vendor's sec_battery reads it: count samples with
+ * the largest and the smallest left out (sec_bat_get_adc_data(), whose
+ * "else if" can keep a sample from being both), then the ADC -> temperature
+ * table, ascending in ADC, searched and interpolated as in
+ * sec_bat_get_temperature_by_adc(). count is at least 3.
+ */
+static inline int stc3115_adc_average(const int *sample, int count)
+{
+	int max = 0, min = 0, total = 0, i;
+
+	for (i = 0; i < count; i++) {
+		if (i != 0) {
+			if (sample[i] > max)
+				max = sample[i];
+			else if (sample[i] < min)
+				min = sample[i];
+		} else {
+			max = sample[i];
+			min = sample[i];
+		}
+		total += sample[i];
+	}
+	return (total - max - min) / (count - 2);
+}
+
+/* adc[] ascending, temp[] in 0.1 C */
+static inline int stc3115_temp_by_adc(const int *adc, const int *temp, int n, int value)
+{
+	int low = 0, high = n - 1, mid;
+
+	if (adc[0] >= value)
+		return temp[0];
+	if (adc[n - 1] <= value)
+		return temp[n - 1];
+	while (low <= high) {
+		mid = (low + high) / 2;
+		if (adc[mid] > value)
+			high = mid - 1;
+		else if (adc[mid] < value)
+			low = mid + 1;
+		else
+			return temp[mid];
+	}
+	return temp[high] + (temp[low] - temp[high]) * (value - adc[high]) /
+	       (adc[low] - adc[high]);
+}
+
 #endif

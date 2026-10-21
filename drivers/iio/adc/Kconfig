@@ -716,6 +716,15 @@ config MAX1241
 	  To compile this driver as a module, choose M here: the module will be
 	  called max1241.
 
+config MARVELL_88PM800_GPADC
+	tristate "Marvell 88PM800 GPADC"
+	depends on I2C
+	help
+	  Say Y for the general purpose ADC page of the Marvell 88PM800 PMIC,
+	  as a standalone I2C device, set up as the Samsung SM-T210's vendor
+	  kernel does: GPADC0 and GPADC1, the latter with the battery
+	  thermistor's bias current.
+
 config MAX1363
 	tristate "Maxim max1363 ADC driver"
 	depends on I2C

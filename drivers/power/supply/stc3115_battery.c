@@ -16,10 +16,17 @@
  * that RAM when it finds it running, so this driver writes it in the same
  * layout: a test word, the 1/512 % state of charge, the two gains, the
  * percentage, the algorithm state ('I'nit, 'R'unning) and the CRC8.
+ *
+ * The algorithm runs on the chip's own temperature, as the vendor's does
+ * (ForceExternalTemperature = 0). The battery temperature it reports, and the
+ * health, come from the battery thermistor when the DT gives its ADC channel
+ * and table, as the vendor's sec_battery reads it (the 88PM800's GPADC1 on the
+ * SM-T210): the chip's sensor read 30 C while the thermistor read 27.4 C.
  */
 #include <linux/delay.h>
 #include <linux/devm-helpers.h>
 #include <linux/i2c.h>
+#include <linux/iio/consumer.h>
 #include <linux/mod_devicetable.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -96,6 +103,9 @@
 #define TEMP_OVERHEAT_RECOVERY	420
 #define TEMP_COLD		(-50)
 #define TEMP_COLD_RECOVERY	0
+/* sec_battery's adc_check_count, and the most table points taken */
+#define THERM_SAMPLES		5
+#define THERM_MAX_POINTS	32
 
 #define NTEMP			STC3115_NTEMP
 /* 60 C down to -20 C, the order of the vendor's tables */
@@ -130,6 +140,11 @@ struct stc3115 {
 	int current_factor;
 	int cap_derating[NTEMP];	/* 0.1 %, at temp_table */
 	s8 ocv_offset[STC3115_OCVTAB_SIZE];
+	struct iio_channel *therm;	/* NULL: the chip's temperature */
+	int therm_adc[THERM_MAX_POINTS];
+	int therm_temp[THERM_MAX_POINTS];
+	int therm_points;
+	int therm_adc_now;
 
 	u8 ram[STC3115_RAM_SIZE];
 
@@ -483,10 +498,33 @@ static void stc3115_average(int *acc, int *avg, int value)
 	*avg = (*acc + AVGFILTER / 2) / AVGFILTER;
 }
 
+/* sec_bat_get_adc_data() and sec_bat_get_temperature_by_adc(), in 0.1 C */
+static int stc3115_read_thermistor(struct stc3115 *gg, int *temp)
+{
+	int sample[THERM_SAMPLES], i, ret;
+
+	for (i = 0; i < THERM_SAMPLES; i++) {
+		ret = iio_read_channel_processed(gg->therm, &sample[i]);
+		if (ret < 0)
+			return ret;
+	}
+	gg->therm_adc_now = stc3115_adc_average(sample, THERM_SAMPLES);
+	*temp = stc3115_temp_by_adc(gg->therm_adc, gg->therm_temp, gg->therm_points,
+				    gg->therm_adc_now);
+	return 0;
+}
+
 /* STC31xx_Task() and the vendor's STC31xx_Work() */
 static int stc3115_task(struct stc3115 *gg)
 {
+	int batt_temp = 0;
 	int ret;
+
+	if (gg->therm) {
+		ret = stc3115_read_thermistor(gg, &batt_temp);
+		if (ret)
+			return ret;
+	}
 
 	ret = stc3115_read_battery(gg);
 	if (ret)
@@ -582,6 +620,8 @@ static int stc3115_task(struct stc3115 *gg)
 	if (ret)
 		return ret;
 
+	if (gg->therm)
+		gg->rep_temperature = batt_temp;
 	if (gg->rep_temperature >= TEMP_OVERHEAT)
 		gg->health = POWER_SUPPLY_HEALTH_OVERHEAT;
 	else if (gg->rep_temperature <= TEMP_COLD)
@@ -712,6 +752,40 @@ static const struct power_supply_desc stc3115_desc = {
 	.get_property	= stc3115_get_property,
 };
 
+/* the thermistor's ADC channel and its <ADC 0.1C> table, both or neither */
+static int stc3115_parse_thermistor(struct stc3115 *gg)
+{
+	struct device *dev = &gg->client->dev;
+	u32 table[2 * THERM_MAX_POINTS];
+	int n, i, ret;
+
+	gg->therm = devm_iio_channel_get(dev, "temp");
+	if (IS_ERR(gg->therm)) {
+		ret = PTR_ERR(gg->therm);
+		gg->therm = NULL;
+		if (ret == -ENODEV && !device_property_present(dev, "st,thermistor-table"))
+			return 0;
+		return dev_err_probe(dev, ret, "no thermistor channel \"temp\"\n");
+	}
+	n = device_property_count_u32(dev, "st,thermistor-table");
+	if (n < 4 || n % 2 || n > ARRAY_SIZE(table))
+		return dev_err_probe(dev, -EINVAL,
+				     "st,thermistor-table needs 2 to %d <ADC 0.1C> pairs\n",
+				     THERM_MAX_POINTS);
+	ret = device_property_read_u32_array(dev, "st,thermistor-table", table, n);
+	if (ret)
+		return dev_err_probe(dev, ret, "st,thermistor-table read failed\n");
+	gg->therm_points = n / 2;
+	for (i = 0; i < gg->therm_points; i++) {
+		gg->therm_adc[i] = table[2 * i];
+		gg->therm_temp[i] = (s32)table[2 * i + 1];
+		if (i && gg->therm_adc[i] <= gg->therm_adc[i - 1])
+			return dev_err_probe(dev, -EINVAL,
+					     "st,thermistor-table ADC not rising at point %d\n", i);
+	}
+	return 0;
+}
+
 static int stc3115_parse_dt(struct stc3115 *gg)
 {
 	struct device *dev = &gg->client->dev;
@@ -752,7 +826,7 @@ static int stc3115_parse_dt(struct stc3115 *gg)
 					     NTEMP);
 	if (ret)
 		return dev_err_probe(dev, ret, "no 7 st,capacity-derating\n");
-	return 0;
+	return stc3115_parse_thermistor(gg);
 }
 
 /* STC31xx_Init() */
@@ -789,9 +863,9 @@ static int stc3115_hw_init(struct stc3115 *gg)
 	if (ret)
 		return dev_err_probe(dev, ret, "RAM write failed\n");
 	gg->batt_state = BATT_IDLE;
-	dev_info(dev, "id %#x, status %#06x, %s; RAM state of charge %d %%, CC %d VM %d\n",
+	dev_info(dev, "id %#x, status %#06x, %s; RAM state of charge %d %%, CC %d VM %d; temperature from %s\n",
 		 gg->id, status, path, gg->ram[RAM_SOC], ram_get16(gg, RAM_CC_CNF),
-		 ram_get16(gg, RAM_VM_CNF));
+		 ram_get16(gg, RAM_VM_CNF), gg->therm ? "the thermistor" : "the chip");
 	return 0;
 }
 

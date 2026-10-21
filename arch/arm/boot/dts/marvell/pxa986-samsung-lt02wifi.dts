@@ -181,6 +181,17 @@
 			compatible = "st,stc3115";
 			reg = <0x70>;
 			power-supplies = <&charger>;
+			/*
+			 * The battery thermistor on the PMIC's GPADC1 and the
+			 * vendor's lt02_temp_table (board-lt02-battery.c:52),
+			 * <mV 0.1C>, which sec_battery reports
+			 */
+			io-channels = <&gpadc 1>;
+			io-channel-names = "temp";
+			st,thermistor-table = <64 700  69 670  82 640  87 620  93 600
+					       97 580  108 550  123 500  146 440  157 420
+					       169 400  233 300  343 200  498 100  692 20
+					       753 0  819 (-20)  875 (-40)  930 (-50)  1010 (-70)>;
 			shunt-resistor-micro-ohms = <10000>;
 			st,capacity-mah = <4000>;
 			st,cc-cnf = <870>;
@@ -346,6 +357,16 @@
 		 * unset): smb347-charger polls the input. USBIN is the input the
 		 * vendor checks (INTERRUPT_STATUS_E bit 0, smb358_charger.c:276).
 		 */
+		/*
+		 * The 88PM800's GPADC page (vendor PM80X_GPADC_PAGE, base + 2):
+		 * GPADC1 is the battery thermistor (pm80x_read_temperature()).
+		 */
+		gpadc: adc@32 {
+			compatible = "marvell,88pm800-gpadc";
+			reg = <0x32>;
+			#io-channel-cells = <1>;
+		};
+
 		charger: charger@6a {
 			compatible = "summit,smb358";
 			reg = <0x6a>;

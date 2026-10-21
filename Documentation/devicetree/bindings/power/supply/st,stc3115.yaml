@@ -64,6 +64,26 @@ properties:
     $ref: /schemas/types.yaml#/definitions/uint32
     description: Current under which the battery counts as relaxed (below C/20).
 
+  io-channels:
+    maxItems: 1
+    description: The battery thermistor's ADC channel, in mV.
+
+  io-channel-names:
+    const: temp
+
+  st,thermistor-table:
+    $ref: /schemas/types.yaml#/definitions/int32-matrix
+    description: |
+      The thermistor's <mV 0.1C> points, rising in mV, for the temperature
+      and health the gauge reports; without io-channels it reports the
+      chip's own temperature. The algorithm always runs on the chip's.
+    items:
+      items:
+        - description: ADC reading in mV
+        - description: temperature in 0.1 C
+    minItems: 2
+    maxItems: 32
+
   st,voltage-mode:
     type: boolean
     description: Voltage mode only, instead of the mixed mode.
@@ -71,6 +91,9 @@ properties:
   st,adaptive:
     type: boolean
     description: Adapt the gains from what the coulomb counter measures.
+
+dependencies:
+  io-channels: [ io-channel-names, "st,thermistor-table" ]
 
 required:
   - compatible

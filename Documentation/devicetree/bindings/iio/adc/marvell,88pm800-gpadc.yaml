@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iio/adc/marvell,88pm800-gpadc.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Marvell 88PM800 GPADC page
+
+maintainers:
+  - AO55 <AO55@dravee.dev>
+
+description: |
+  The general purpose ADC of the 88PM800 PMIC, at its third I2C address
+  (the base address plus 2), as a device of its own. Channel 0 is GPADC0 and
+  channel 1 GPADC1, which gets the 31 uA bias current a thermistor needs.
+
+properties:
+  compatible:
+    const: marvell,88pm800-gpadc
+
+  reg:
+    maxItems: 1
+
+  "#io-channel-cells":
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - "#io-channel-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        adc@32 {
+            compatible = "marvell,88pm800-gpadc";
+            reg = <0x32>;
+            #io-channel-cells = <1>;
+        };
+    };
