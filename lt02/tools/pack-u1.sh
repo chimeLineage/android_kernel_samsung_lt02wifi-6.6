@@ -13,6 +13,7 @@
 #
 # usage: lt02/tools/pack-u1.sh <u1 output dir> [deadline s]   (default 600)
 # env:   BOOT171  the 17.1 boot.img (default boot17/b13/boot.img), also for bootimg.sh
+#        U1_EXTRA more bootargs, after these (lt02_bootguard.hold=1 for a hang-rate run)
 set -euo pipefail
 K=$(cd "$(dirname "$0")/../.." && pwd)
 E=${1:?usage: lt02/tools/pack-u1.sh <u1 output dir> [deadline s]}
@@ -23,5 +24,5 @@ case "$PRAZO" in ''|*[!0-9]*) echo "deadline is not a number of seconds: $PRAZO"
 python3 -I "$K/lt02/tools/ramdisk-u1.py" "$BOOT171" "$E/ramdisk-u1.gz"
 BOOT171=$BOOT171 RAMDISK=$E/ramdisk-u1.gz EXTRA_BOOTARGS="androidboot.hardware=pxa988 \
 androidboot.selinux=permissive androidboot.boot_devices=soc/d4200000.axi/d4281000.mmc \
-androidboot.lt02_kernel=6.6 printk.devkmsg=on log_buf_len=1M lt02_bootguard.deadline=$PRAZO" \
+androidboot.lt02_kernel=6.6 printk.devkmsg=on log_buf_len=1M lt02_bootguard.deadline=$PRAZO${U1_EXTRA:+ $U1_EXTRA}" \
     bash "$K/lt02/bootimg.sh" "$E"
