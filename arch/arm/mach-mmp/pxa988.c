@@ -249,7 +249,14 @@ static int pxa988_boot_secondary(unsigned int cpu, struct task_struct *idle)
 		ret = -EBUSY;
 		goto out;
 	}
-	writel(__pa_symbol(secondary_startup_arm), ciu + CIU_CA9_WARM_RESET_VECTOR);
+	/*
+	 * secondary_startup_arm is ARM code, but in this Thumb-2 kernel the
+	 * symbol carries the Thumb bit (vmlinux: c0101341, the code at
+	 * c0101340 is "add r9, pc, #1; bx r9"). The boot ROM interworks on the
+	 * vector, so with bit 0 set CPU1 ran that ARM code as Thumb and never
+	 * came online (U1 on 21/10, the vector read back as 0x00101341).
+	 */
+	writel(__pa_symbol(secondary_startup_arm) & ~1UL, ciu + CIU_CA9_WARM_RESET_VECTOR);
 	writel(cc2 & ~APMU_CPU1_RESETS, apmu + APMU_CC2_AP);
 	pr_info("pxa988: CPU%u out of reset (APMU_CC2_AP 0x%08x -> 0x%08x)\n", cpu, cc2,
 		readl(apmu + APMU_CC2_AP));
