@@ -121,6 +121,21 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   cores busy, no driver error, no lockup, the tablet's clock within 0.02 s of the PC's over the run.
   Idle under ondemand, the cores spend most of the time at 312 MHz.
 
+- **Thermal zone, GPU at 624 MHz and a 1248 MHz point** (2026-10-22, DraVee: "Sim, com o controle
+  termico (e tente fazer um pouco de overclock ate na CPU tambem, mas nao seja exagerado)"). The
+  PXA988 sensor (`drivers/thermal/pxa988_thermal.c`, 80 to 117.5 C in 2.5 C steps, 80 below that) is
+  the `soc-thermal` zone with the vendor's trips: 85 C passive on the cpufreq and etnaviv cooling
+  devices, 110 C critical, and the block's own reset past 117.5. Emulated 90 C slows the cores to
+  1066 MHz and the GPU to its first step; back to the sensor, both return. Under 3 min of both cores
+  at 1205 MHz and under 8 min at 1248 with the GPU scrolling, the sensor never left 80 C. The GPU
+  core then runs at the vendor's top step, 624 MHz, and the cores get 1248 MHz from PLL1 (+3.6%, no
+  PLL programmed, the same 1313 mV; a change to or from it goes through 1066 because PLL3CR[18]
+  picks PLL3P or PLL1 under the same source). Measured: md5 of 64 MiB in 570 ms at 1248 (590 at
+  1205); 936 md5 of a random 64 MiB file over 8 min at 1248 on both cores, all with the right hash;
+  20007 changes through every pair of the five points with no error. Scrolling
+  (`medidas.csv` `u1-9017-gpu624-oc`): 30.85 fps (27.1 before), SurfaceFlinger frame-to-frame p50
+  16 ms (33), app p90 61 ms (65).
+
 - **I2C1 and the touch**: every transfer to the Zinitix touch hung (ICR kept START|TB, ISR bit 11 set,
   both lines high, 5 s timeout, five tries per transfer): an enabled PXA910-type unit takes the edges of
   the touch LDO switching on or off for another master's START. The vendor driver only enables the unit

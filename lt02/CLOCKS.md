@@ -47,10 +47,11 @@ the vendor clears `APBC_FNCLKSEL(7)`, three bits).
 | `sdh3_clk` (43) | APMU + 0x0e0 | b1 + b4 | 208 MHz | "io" of the eMMC host at 0xd4281000 | clock-pxa988.c:981, :1038 |
 | `usb_clk` (44) | APMU + 0x05c | b3 AXI clock, b0 out of reset; on 0x9, off 0x0 | none (bus clock) | the USB device controller at 0xd4208000 | regs-apmu.h:40; clock-pxa988.c:3013-3028, :3346 ("UDCCLK"); 0x9 on 3.4 with the gadget up (TWRP) |
 | `gc_mix` (no ID) | APMU + 0x0cc | source b6-7 (0 pll1_416, 1 pll1_624; 2-3 PLL2, not modelled), divider b12-14 (value + 1), change request b15 | source 0, divider 1: 416 MHz, programmed at init (the bootloader leaves 416 / 2 = 208) | parent of `gc_clk` | clock-pxa988.c:1486-1500, :1829-1844, mux periph_mux_sel :1130-1135 |
-| `gc_clk` (45) | APMU + 0x0cc | b4 function + b5 AHB register clocks | 416 MHz, the vendor's boot rate (it scales 156-624 MHz, 156 idle: APMU_GC 0x00163840 on 3.4) | "core" of the GC1000 at 0xc0400000 | `gc_clk_enable()` :1737 |
+| `gc_clk` (45) | APMU + 0x0cc | b4 function + b5 AHB register clocks | 624 MHz, the vendor's top step (it scales 156-624 MHz, 156 idle: APMU_GC 0x00163840 on 3.4), since 2026-10-22 under the soc-thermal zone (416 before) | "core" of the GC1000 at 0xc0400000 | `gc_clk_enable()` :1737 |
 | `gc_bus_mix` (no ID) | APMU + 0x0cc | source b20-21, divider b17-19, change request b16 | source 1, divider 2: 624 / 2 = 312 MHz, programmed at init | parent of `gc_bus_clk` | clock-pxa988.c:1496-1500, :1614-1625 |
 | `gc_bus_clk` (46) | APMU + 0x0cc | b3 AXI clock | 312 MHz | "bus" of the GC1000 | `gc_aclk_enable()`, clock-pxa988.c:1546 |
-| `cpu` (60) | MPMU + 0x008 FCCR (source b29-31), APMU + 0x004 CCR (core b0-2, BUS_MC b3-5, BIU b6-8, L2 b9-11, request b24, allow b27, read status clear b31), + 0x00c CCSR (same dividers, AP/CP read status b25/b24), + 0x0a0 ISR (AP FC done b1), + 0x0c4 PLL_SEL (apclksel b2-3), MPMU + 0x01c PLL3CR b18 (source 1 is PLL3P) | 312 (PLL1 624 / 2), 624 (PLL1 624), 1066 (PLL2), 1205 MHz (PLL3P, where the bootloader leaves it) | both Cortex-A9s, through the OPP table of `pxa988.dtsi` and cpufreq-dt | acpuclock-pxa988.c:481-512 (`pxa988_op_array_z3ax_lpddr533`), `core_fc_seq()` :1284, `get_fc_lock()` :924, `put_fc_lock()` :958 |
+| `cpu` (60) | MPMU + 0x008 FCCR (source b29-31), APMU + 0x004 CCR (core b0-2, BUS_MC b3-5, BIU b6-8, L2 b9-11, request b24, allow b27, read status clear b31), + 0x00c CCSR (same dividers, AP/CP read status b25/b24), + 0x0a0 ISR (AP FC done b1), + 0x0c4 PLL_SEL (apclksel b2-3), MPMU + 0x01c PLL3CR b18 (source 1 is PLL3P) | 312 (PLL1 624 / 2), 624 (PLL1 624), 1066 (PLL2), 1205 (PLL3P, where the bootloader leaves it), 1248 MHz (PLL1 1248: source 1 with PLL3CR[18] clear, DraVee's mild overclock, reached through 1066) | both Cortex-A9s, through the OPP table of `pxa988.dtsi` and cpufreq-dt | acpuclock-pxa988.c:481-512 (`pxa988_op_array_z3ax_lpddr533`), `core_fc_seq()` :1284, `get_fc_lock()` :924, `put_fc_lock()` :958 |
+| `thermal_clk` (30) | APBC + 0x058 (DROTS) | APB clock layout, selection 0 | 13 MHz | the thermal sensor at 0xd4013200 | clock-pxa988.c:3330 ("THERMALCLK") |
 | `twd` (61) | APMU + 0x104 CC2SR (peri_clk_div b0-2, 1 at every point: checked at init, never written) | core / 8: 150.58 MHz at 1205 (26 MHz x 139 / 3 / 8) | the private timers (`timer@d1dfe600`) | acpuclock-pxa988.c:1022 (A0: periphclk = pclk / 4 / (div + 1)) |
 
 Vendor numbering: the device table counts UARTs, I2C, PWM and SD hosts as
@@ -98,9 +99,9 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
 - Nothing is disabled for being unused: APB clocks have no `is_enabled`,
   the gates are `CLK_IGNORE_UNUSED`. The bootloader's state stays until a
   driver takes the clock.
-- The driver ends with `pxa988-clk: 26 clocks registered` in the log (the
-  26 IDs of the table above: 24 on 2026-10-21 with the GPU clocks, and the
-  cpu and twd clocks on 2026-10-22), after a `pxa988-clk: cpu at 1205 MHz, TWD
+- The driver ends with `pxa988-clk: 27 clocks registered` in the log (the
+  27 IDs of the table above: 24 on 2026-10-21 with the GPU clocks, then the
+  cpu, twd and thermal clocks on 2026-10-22), after a `pxa988-clk: cpu at 1205 MHz, TWD
   at 150583333 Hz` line; a smaller number comes with a `failed to register`
   line naming the clock.
 - The GPU clocks get the vendor's boot rates at init, 416 MHz core and 312
