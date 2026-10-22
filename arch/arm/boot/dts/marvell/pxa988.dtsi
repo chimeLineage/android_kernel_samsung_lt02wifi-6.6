@@ -14,6 +14,7 @@
 
 #include <dt-bindings/clock/marvell,pxa988.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/thermal/thermal.h>
 
 / {
 	#address-cells = <1>;
@@ -27,13 +28,14 @@
 		/* arch/arm/mach-mmp/pxa988.c: CIU warm reset vector, APMU core resets */
 		enable-method = "marvell,pxa988-smp";
 
-		cpu@0 {
+		cpu0: cpu@0 {
 			compatible = "arm,cortex-a9";
 			device_type = "cpu";
 			next-level-cache = <&l2>;
 			reg = <0>;
 			clocks = <&soc_clocks PXA988_CLK_CPU>;
 			operating-points-v2 = <&cpu_opp_table>;
+			#cooling-cells = <2>;
 		};
 
 		cpu@1 {
@@ -54,6 +56,41 @@
 	 * vendor cpufreq driver declares 10 us per change
 	 * (pxa988-cpufreq.c:430).
 	 */
+	/*
+	 * The vendor's trips (pxa988_thermal.c): 85 C slows the cores and
+	 * the GPU, 110 C shuts down, and past 117.5 C the sensor block
+	 * resets the chip by itself (TS_OVER_RANGE_RST, set by the driver).
+	 */
+	thermal-zones {
+		soc-thermal {
+			polling-delay-passive = <1000>;
+			polling-delay = <2000>;
+			thermal-sensors = <&soc_thermal>;
+
+			trips {
+				soc_alert: soc-alert {
+					temperature = <85000>;
+					hysteresis = <2500>;
+					type = "passive";
+				};
+
+				soc-crit {
+					temperature = <110000>;
+					hysteresis = <0>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+							 <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+
 	cpu_opp_table: opp-table-cpu {
 		compatible = "operating-points-v2";
 		opp-shared;
@@ -161,6 +198,7 @@
 				 <&soc_clocks PXA988_CLK_GC_BUS>;
 			clock-names = "core", "bus";
 			power-domains = <&gc_power>;
+			#cooling-cells = <2>;
 			status = "disabled";
 		};
 
@@ -207,6 +245,15 @@
 				#address-cells = <1>;
 				#size-cells = <0>;
 				status = "disabled";
+			};
+
+			/* vendor pxa988.c:858 (DRO_SENSOR), pxa988_thermal.c */
+			soc_thermal: thermal@d4013200 {
+				compatible = "marvell,pxa988-thermal";
+				reg = <0xd4013200 0x34>;
+				interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
+				clocks = <&soc_clocks PXA988_CLK_THERMAL>;
+				#thermal-sensor-cells = <0>;
 			};
 
 			/* TIMERS1, AP timer 1 (vendor IRQ_PXA988_AP_TIMER1) */
