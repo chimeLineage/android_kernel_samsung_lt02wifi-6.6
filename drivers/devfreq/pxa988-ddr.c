@@ -21,7 +21,15 @@
  * the GPU through its power domain (up before the island turns on, down after
  * it turns off). The hardware DVC is off on this bootloader (PMUM_DVCR 0), so
  * the first BUCK1 level register, the one the regulator writes, is the
- * voltage.
+ * voltage. The vendor's way, the PMU's DVC levels, is not used: turned on
+ * here it hung the SoC at the next frequency change (2026-10-22,
+ * lt02/ANDROID10.md).
+ *
+ * A change on the power I2C takes 1.1 ms idle and 2.2 ms with both cores
+ * busy (2026-10-22), and the cores go up and down every few sampling periods
+ * of ondemand while the screen moves. So the rail goes up at once and comes
+ * down only after RAIL_DOWN_DELAY_MS with no consumer needing more: within a
+ * burst the changes find it already up.
  */
 
 #include <linux/clk.h>
@@ -37,8 +45,10 @@
 #include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
 #include <linux/regulator/consumer.h>
+#include <linux/workqueue.h>
 
 #define VL_NUM		4
+#define RAIL_DOWN_DELAY_MS	100
 
 /* BUCK1 steps: volt_to_reg() (dvfs-pxa988.c:239) rounds the table's mV down to them */
 #define BUCK1_BASE_UV	600000
@@ -86,6 +96,7 @@ struct pxa988_ddr {
 	unsigned long gpu_hz;	/* 0 while the GPU island is off */
 	unsigned long gpu_rate;
 	int uv;			/* last voltage set */
+	struct delayed_work down;
 	struct notifier_block cpu_nb;
 	struct notifier_block gpu_nb;
 	struct device *gpu_dev;
@@ -103,26 +114,58 @@ static int pxa988_level(unsigned long v, const unsigned long *max, bool zero_any
 	return VL_NUM - 1;
 }
 
-/* called with the lock held */
-static int pxa988_rail_apply(struct pxa988_ddr *d)
+/* the voltage of level lv, in BUCK1 steps */
+static int pxa988_rail_uv(struct pxa988_ddr *d, int lv)
 {
-	int lv = max3(pxa988_level(d->cpu_khz, cpu_khz_max, false),
-		      pxa988_level(d->ddr_hz, ddr_hz_max, false),
-		      pxa988_level(d->gpu_hz, gpu_hz_max, true));
-	int uv = BUCK1_BASE_UV + (d->mv[lv] * 1000 - BUCK1_BASE_UV) / BUCK1_STEP_UV * BUCK1_STEP_UV;
-	int ret;
+	return BUCK1_BASE_UV + (d->mv[lv] * 1000 - BUCK1_BASE_UV) / BUCK1_STEP_UV * BUCK1_STEP_UV;
+}
 
-	if (uv == d->uv)
-		return 0;
-	ret = regulator_set_voltage(d->vdd, uv, d->mv[VL_NUM - 1] * 1000);
+/* the level the three states need now; with the lock held */
+static int pxa988_rail_level(struct pxa988_ddr *d)
+{
+	return max3(pxa988_level(d->cpu_khz, cpu_khz_max, false),
+		    pxa988_level(d->ddr_hz, ddr_hz_max, false),
+		    pxa988_level(d->gpu_hz, gpu_hz_max, true));
+}
+
+/* called with the lock held */
+static int pxa988_rail_write(struct pxa988_ddr *d, int uv)
+{
+	int ret = regulator_set_voltage(d->vdd, uv, d->mv[VL_NUM - 1] * 1000);
+
 	if (ret) {
-		dev_err(d->dev, "rail to %d uV (level %d; cpu %lu kHz, ddr %lu Hz, gpu %lu Hz) failed: %d\n",
-			uv, lv, d->cpu_khz, d->ddr_hz, d->gpu_hz, ret);
+		dev_err(d->dev, "rail to %d uV (cpu %lu kHz, ddr %lu Hz, gpu %lu Hz) failed: %d\n",
+			uv, d->cpu_khz, d->ddr_hz, d->gpu_hz, ret);
 		return ret;
 	}
 	dev_dbg(d->dev, "rail %d -> %d uV\n", d->uv, uv);
 	d->uv = uv;
 	return 0;
+}
+
+/* up at once, down from the delayed work; called with the lock held */
+static int pxa988_rail_apply(struct pxa988_ddr *d)
+{
+	int uv = pxa988_rail_uv(d, pxa988_rail_level(d));
+
+	if (uv > d->uv)
+		return pxa988_rail_write(d, uv);
+	if (uv < d->uv)
+		mod_delayed_work(system_wq, &d->down, msecs_to_jiffies(RAIL_DOWN_DELAY_MS));
+	return 0;
+}
+
+/* down to what the states need once the delay has passed with no need for more */
+static void pxa988_rail_down(struct work_struct *work)
+{
+	struct pxa988_ddr *d = container_of(to_delayed_work(work), struct pxa988_ddr, down);
+	int uv;
+
+	mutex_lock(&d->lock);
+	uv = pxa988_rail_uv(d, pxa988_rail_level(d));
+	if (uv < d->uv)
+		pxa988_rail_write(d, uv);
+	mutex_unlock(&d->lock);
 }
 
 /* the new state of one consumer: up before the change, down after it */
@@ -279,6 +322,7 @@ static int pxa988_rail_init(struct pxa988_ddr *d, struct platform_device *pdev)
 	d->gpu_hz = d->gpu_rate;
 	d->uv = regulator_get_voltage(d->vdd);
 	mutex_unlock(&d->lock);
+	INIT_DELAYED_WORK(&d->down, pxa988_rail_down);
 	d->gpu_nb.notifier_call = pxa988_rail_gpu;
 	ret = dev_pm_genpd_add_notifier(d->gpu_dev, &d->gpu_nb);
 	if (ret) {
@@ -306,10 +350,12 @@ err_cpu:
 	cpufreq_unregister_notifier(&d->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
 err_gpu:
 	dev_pm_genpd_remove_notifier(d->gpu_dev);
+	cancel_delayed_work_sync(&d->down);
 	put_device(d->gpu_dev);
 	return ret;
 }
 
+/* with no notifier left, only the top voltage fits whatever the cores and the GPU do */
 static void pxa988_rail_exit(void *data)
 {
 	struct pxa988_ddr *d = data;
@@ -317,6 +363,11 @@ static void pxa988_rail_exit(void *data)
 	cpufreq_unregister_notifier(&d->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
 	dev_pm_genpd_remove_notifier(d->gpu_dev);
 	put_device(d->gpu_dev);
+	cancel_delayed_work_sync(&d->down);
+	mutex_lock(&d->lock);
+	if (d->uv < pxa988_rail_uv(d, VL_NUM - 1))
+		pxa988_rail_write(d, pxa988_rail_uv(d, VL_NUM - 1));
+	mutex_unlock(&d->lock);
 }
 
 static int pxa988_ddr_probe(struct platform_device *pdev)
