@@ -3,8 +3,9 @@
 # dump with a red top-left pixel and a blue bottom-right one comes out with
 # those colours in those places (bytes R, G, B, A; alpha dropped), turned
 # clockwise by --rotate 90 (the red pixel goes to the top-right corner of a
-# 600x1024 image); a dump of the wrong size, a rotation that is not a quarter
-# turn and extra arguments are refused.
+# 600x1024 image); --bgra reads the bootloader's order, the same dump with red
+# and blue the other way, with --rotate too; a dump of the wrong size, a
+# rotation that is not a quarter turn and extra arguments are refused.
 # usage: lt02/tools/test-fb-png.sh
 set -u
 K=$(cd "$(dirname "$0")/../.." && pwd)
@@ -34,6 +35,11 @@ case $saida in *"1024x600, 100.0% black"*) ok "prints size and black share" ;; *
 $FB "$T/fb.raw" "$T/r.png" --rotate 90 > /dev/null 2>&1
 [ "$(px "$T/r.png" 599 0)" = "(600, 1024) RGB (255, 0, 0)" ] && ok "--rotate 90 is clockwise" || falha "rotate 90: $(px "$T/r.png" 599 0)"
 [ "$(px "$T/r.png" 0 1023)" = "(600, 1024) RGB (0, 0, 255)" ] && ok "--rotate 90 moves the blue corner too" || falha "rotate 90 blue: $(px "$T/r.png" 0 1023)"
+
+$FB "$T/fb.raw" "$T/b.png" --bgra > /dev/null 2>&1
+[ "$(px "$T/b.png" 0 0)" = "(1024, 600) RGB (0, 0, 255)" ] && ok "--bgra: R, G, B, A bytes read as B, G, R, A" || falha "bgra top-left: $(px "$T/b.png" 0 0)"
+$FB "$T/fb.raw" "$T/br.png" --bgra --rotate 90 > /dev/null 2>&1
+[ "$(px "$T/br.png" 0 1023)" = "(600, 1024) RGB (255, 0, 0)" ] && ok "--bgra with --rotate 90" || falha "bgra rotate: $(px "$T/br.png" 0 1023)"
 
 head -c 4096 "$T/fb.raw" > "$T/curto.raw"
 $FB "$T/curto.raw" "$T/x.png" > "$T/err" 2>&1 && falha "short dump accepted" || grep -q "4096 bytes" "$T/err" && ok "short dump refused" || falha "short dump message: $(cat "$T/err")"
