@@ -381,18 +381,20 @@ struct pxa988_gc_clk {
  * clock ("GC_ACLK", :1614), both in APMU_GC. gc_clk_enable() and
  * gc_aclk_enable() set the enable bits; the function clock gate also opens
  * the AHB register clock. The bootloader leaves source 0 divider 2 on both,
- * 208 MHz (APMU_GC 0x00021000, read on the tablet, 2026-10-21). They get the
- * vendor's boot rates, core 416 MHz from pll1_416 and bus 312 MHz from
- * pll1_624/2 (gc_clk_init(), clock-pxa988.c:1715; the 416 entry of
- * gc_fclk_tbl, :1663, bus "comclk" 312), the way the vendor writes them:
+ * 208 MHz (APMU_GC 0x00021000, read on the tablet, 2026-10-21). The core
+ * gets the vendor's top step, 624 MHz from pll1_624 (gc_fclk_tbl, :1663),
+ * and the bus the vendor's 312 MHz from pll1_624/2 (gc_clk_init(),
+ * clock-pxa988.c:1715, bus "comclk" 312), the way the vendor writes them:
  * source, divider and frequency change request together, the GPU powered or
  * not (__clk_set_mux_div(), :1262-1310), then up to 500 us for the request to
- * clear (__clk_wait_fc_done(), :1242). 624/416 is the vendor's top step; it
- * waits for thermal control.
+ * clear (__clk_wait_fc_done(), :1242). The core ran at the vendor's 416 MHz
+ * boot rate until the soc-thermal zone could slow it through etnaviv's
+ * cooling device past 85 C (2026-10-22, with DraVee's yes); 1313 mV is above
+ * the 1225 the vendor asks for at 624.
  */
 static const struct pxa988_gc_clk gc_clks[] = {
 	{PXA988_CLK_GC, "gc_clk", "gc_mix", GC_FCLK_SEL_SHIFT, GC_FCLK_DIV_SHIFT,
-	 GC_FCLK_REQ_BIT, GC_FCLK_EN, 0, 0},
+	 GC_FCLK_REQ_BIT, GC_FCLK_EN, 1, 0},
 	{PXA988_CLK_GC_BUS, "gc_bus_clk", "gc_bus_mix", GC_ACLK_SEL_SHIFT,
 	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN, 1, 1},
 };
@@ -473,7 +475,7 @@ static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
  */
 struct pxa988_cpu_op {
 	unsigned long rate;	/* the vendor's name for the point, in Hz */
-	u8 sel;			/* MPMU_FCCR mohclksel and PLL_SEL apclksel */
+	u8 sel;			/* MPMU_FCCR mohclksel and PLL_SEL apclksel; 4: PLL1 1248 */
 	u8 core_div;		/* register values: each divides by n + 1 */
 	u8 l2_div;		/* from the core clock */
 	u8 bus_mc_div;		/* from the L2 clock */
