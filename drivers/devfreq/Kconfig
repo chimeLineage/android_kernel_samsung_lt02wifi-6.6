@@ -98,6 +98,16 @@ config ARM_IMX_BUS_DEVFREQ
 	  This adds the generic DEVFREQ driver for i.MX interconnects. It
 	  allows adjusting NIC/NOC frequency.
 
+config ARM_PXA988_DDR_DEVFREQ
+	tristate "Marvell PXA988 DDR DEVFREQ Driver"
+	depends on ARCH_MMP || COMPILE_TEST
+	depends on CPU_FREQ
+	select DEVFREQ_GOV_PASSIVE
+	select PM_OPP
+	help
+	  The LPDDR2 frequency of the Marvell PXA988 and PXA986, following
+	  the cores through the passive governor.
+
 config ARM_IMX8M_DDRC_DEVFREQ
 	tristate "i.MX8M DDRC DEVFREQ Driver"
 	depends on (ARCH_MXC && HAVE_ARM_SMCCC) || \
