@@ -42,5 +42,6 @@
 /* the Cortex-A9 cores and their private timers (PERIPHCLK) */
 #define PXA988_CLK_CPU			60
 #define PXA988_CLK_TWD			61
+#define PXA988_CLK_DDR			62	/* LPDDR2 and AXI, one frequency change */
 
 #endif
