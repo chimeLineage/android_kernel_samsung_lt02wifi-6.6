@@ -386,6 +386,15 @@ config KIRKWOOD_THERMAL
 	  Support for the Kirkwood thermal sensor driver into the Linux thermal
 	  framework. Only kirkwood 88F6282 and 88F6283 have this sensor.
 
+config PXA988_THERMAL
+	tristate "Temperature sensor on Marvell PXA988/PXA986 SoCs"
+	depends on ARCH_MMP || COMPILE_TEST
+	depends on HAS_IOMEM
+	depends on THERMAL_OF
+	help
+	  Support for the thermal sensor of the Marvell PXA988 and PXA986
+	  (80 to 117.5 C in 2.5 C steps), as a device tree thermal zone.
+
 config DOVE_THERMAL
 	tristate "Temperature sensor on Marvell Dove SoCs"
 	depends on ARCH_DOVE || MACH_DOVE || COMPILE_TEST
