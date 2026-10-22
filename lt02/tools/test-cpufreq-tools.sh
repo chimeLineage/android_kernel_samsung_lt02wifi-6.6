@@ -2,10 +2,12 @@
 # Gate test of lt02/tools/cpufreq-pontos.sh and cpufreq-estresse.sh with a fake
 # adb: the cpufreq policy is a folder, regread prints the clock registers of the
 # point last written to scaling_setspeed (APMU_CCSR core divider, PLL_SEL source,
-# the PLL registers read on the tablet on 2026-10-22), each scaling_setspeed
+# the PLL registers read on the tablet on 2026-10-22, the CIU SRAM timing of
+# the vendor's table), each scaling_setspeed
 # write in the stress loop counts in stats/total_trans, dmesg is a file. Checks:
 # a healthy run passes, writes one CSV line per point and puts the governor back;
-# registers stuck at 1205 MHz fail every other point; a non-root adb is refused;
+# registers stuck at 1205 MHz fail every other point; the SRAM timing left at
+# 1205's fails the three points below it; a non-root adb is refused;
 # a pxa988-clk error logged during the stress fails it. About 2 s.
 set -euo pipefail
 AQUI=$(cd "$(dirname "$0")" && pwd)
@@ -39,7 +41,18 @@ id() { [ -n "${FAKE_USER:-}" ] && echo 2000 || echo 0; }
 uname() { echo 6.6-test; }
 dmesg() { command cat "$T/dmesg"; }
 regread() {
-    f=$(command cat "$T/pol/scaling_setspeed"); [ -n "${FAKE_STUCK:-}" ] && f=1205000
+    f=$(command cat "$T/pol/scaling_setspeed")
+    if [ "$1" = 0xd4282cc8 ]; then
+        [ -n "${FAKE_SRAM_STUCK:-}" ] && f=1205000
+        case $f in
+            312000|624000) l1=0x88888888 l2=0x00008444 ;;
+            1066000) l1=0x99999999 l2=0x00009555 ;;
+            *) l1=0xaaaaaaaa l2=0x0000a555 ;;
+        esac
+        printf "0xd4282cc8 %s\n0xd4282ccc %s\n" $l1 $l2
+        return
+    fi
+    [ -n "${FAKE_STUCK:-}" ] && f=1205000
     case $f in
         312000) ccsr=0x02fd8241 sel=0x000000f0 ;;
         624000) ccsr=0x02fd8240 sel=0x000000f0 ;;
@@ -72,6 +85,11 @@ grep -q ',1066000,1066,' "$T/medidas.csv" || falha "1066 MHz not decoded from th
 if run env DORME=0 FAKE_STUCK=1 bash "$AQUI/cpufreq-pontos.sh" > "$T/out2" 2>&1; then falha "stuck registers passed"; fi
 [ "$(grep -c 'the registers say core 1205 MHz' "$T/out2")" = 3 ] || falha "stuck: $(cat "$T/out2")"
 grep -q '3 failure(s)' "$T/out2" || falha "stuck count: $(cat "$T/out2")"
+
+# points: the SRAM timing does not follow
+if run env DORME=0 FAKE_SRAM_STUCK=1 bash "$AQUI/cpufreq-pontos.sh" > "$T/out2b" 2>&1; then falha "stuck SRAM timing passed"; fi
+[ "$(grep -c 'SRAM timing 0xaaaaaaaa 0x0000a555, the vendor' "$T/out2b")" = 3 ] || falha "SRAM: $(cat "$T/out2b")"
+grep -q '624000: SRAM timing 0xaaaaaaaa 0x0000a555, the vendor.s is 0x88888888 0x00008444' "$T/out2b" || falha "SRAM 624: $(cat "$T/out2b")"
 
 # points: adb not root
 if run env FAKE_USER=1 bash "$AQUI/cpufreq-pontos.sh" > "$T/out3" 2>&1; then falha "non-root adb passed"; fi

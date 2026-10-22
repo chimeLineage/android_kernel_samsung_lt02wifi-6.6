@@ -11,8 +11,10 @@
 # release. Needs adb root and /data/local/tmp/regread on the tablet.
 #
 # Exits 1 when a point's core clock read from the registers is not the point's
-# frequency, or the sleep is not within 250 ms above its length (the fork and
-# exec of sleep itself cost up to about 100 ms at 312 MHz).
+# frequency, its L1/L2 SRAM timing (CIU 0xc8/0xcc) is not the vendor's for it
+# (cpu_rtcwtc_ax, acpuclock-pxa988.c:697), or the sleep is not within 250 ms
+# above its length (the fork and exec of sleep itself cost up to about 100 ms
+# at 312 MHz).
 #
 # usage: lt02/tools/cpufreq-pontos.sh [serial]   (default 4100dca096e1a000)
 #   env: DORME  seconds of the sleep (default 5; the bounds follow it)
@@ -25,6 +27,11 @@ A=(adb -s "$S")
 CSV=${CSV:-$HOME/Arquivo/Android/lt02wifi/logs/medidas/cpufreq-pontos.csv}
 P=/sys/devices/system/cpu/cpu0/cpufreq
 REGS="0xd428280c 0xd42828c4 0xd4050034 0xd4090104 0xd405001c 0xd4090108"
+SRAM="0xd4282cc8 0xd4282ccc"
+# cpu_rtcwtc_ax: up to 800 MHz, up to 1066, above
+sram_de() { if [ "$1" -le 800000 ]; then echo "0x88888888 0x00008444"
+            elif [ "$1" -le 1066000 ]; then echo "0x99999999 0x00009555"
+            else echo "0xaaaaaaaa 0x0000a555"; fi; }
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 sh_t() { "${A[@]}" shell "$1" | tr -d '\r'; }
 # uptime in ms on the tablet, through the shell's read: "123.45" -> 123450 (the 1 in
@@ -49,6 +56,8 @@ for f in $pontos; do
     dorme=$(sh_t "$UP; a=\$(up); sleep $DORME; b=\$(up); echo \$((b - a))")
     echo "$(date '+%F %T'),$rel,$f,$core,$md5,$DORME,$dorme" | tee -a "$CSV"
     [ "$core" = "$((f / 1000))" ] || { echo "$f: the registers say core $core MHz"; falhas=$((falhas + 1)); }
+    sram=$(sh_t "/data/local/tmp/regread $SRAM" | awk '{printf "%s%s", s, $2; s=" "}')
+    [ "$sram" = "$(sram_de "$f")" ] || { echo "$f: SRAM timing $sram, the vendor's is $(sram_de "$f")"; falhas=$((falhas + 1)); }
     [ "$dorme" -ge $((DORME * 1000)) ] && [ "$dorme" -le $((DORME * 1000 + 250)) ] \
         || { echo "$f: sleep $DORME took $dorme ms"; falhas=$((falhas + 1)); }
 done
