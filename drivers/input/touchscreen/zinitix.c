@@ -176,6 +176,7 @@ struct bt541_ts_data {
 	u16 firmware_version;
 	u16 regdata_version;
 	u16 icon_status_reg;
+	bool replay_expected;	/* set by zinitix_start(), see the IRQ handler */
 };
 
 static int zinitix_read_data(struct i2c_client *client,
@@ -499,8 +500,27 @@ static irqreturn_t zinitix_ts_irq_handler(int irq, void *bt541_handler)
 	struct touch_event touch_event;
 	unsigned long finger_mask;
 	__le16 icon_events;
+	bool high, replay = bt541->replay_expected;
 	int error;
 	int i;
+
+	/*
+	 * The chip holds the line low while a packet waits, until the clear
+	 * command; the vendor's handler looks at the pin before anything else
+	 * (bt532_touch_irq_handler()). The interrupt is an edge, and the chip
+	 * makes one as it powers up in zinitix_start() with the IRQ off: the
+	 * core replays it at enable_irq(), with the line high again and the
+	 * status register at its idle value (0x38bc on the SM-T210's BT532,
+	 * the error bit set, read every 5 ms for 100 ms after the init, 22/10).
+	 * Nothing to read then. Any other interrupt with the line high is noise
+	 * on the pin and says so.
+	 */
+	bt541->replay_expected = false;
+	if (!irq_get_irqchip_state(irq, IRQCHIP_STATE_LINE_LEVEL, &high) && high) {
+		if (!replay)
+			dev_warn_ratelimited(&client->dev, "interrupt with the line high, no packet\n");
+		return IRQ_HANDLED;
+	}
 
 	memset(&touch_event, 0, sizeof(struct touch_event));
 
@@ -602,6 +622,7 @@ static int zinitix_start(struct bt541_ts_data *bt541)
 		return error;
 	}
 
+	bt541->replay_expected = true;
 	enable_irq(bt541->client->irq);
 
 	return 0;
