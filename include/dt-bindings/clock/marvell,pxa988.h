@@ -28,6 +28,7 @@
 #define PXA988_CLK_I2C2			27
 #define PXA988_CLK_TIMERS1		28
 #define PXA988_CLK_WDT			29
+#define PXA988_CLK_THERMAL		30
 
 /* axi peripherals (APMU) */
 #define PXA988_CLK_SDH_AXI		40

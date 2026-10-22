@@ -42,6 +42,7 @@
 #define APBC_RTC		0x028
 #define APBC_TWSI0		0x02c
 #define APBC_TIMERS		0x034
+#define APBC_DROTS		0x058	/* the thermal sensor */
 #define APBC_TWSI1		0x060
 #define APBCP_PWRTWSI		0x028
 
@@ -175,6 +176,8 @@ struct pxa988_apbc_clk {
  * 33 MHz (twsi_clk_getrate(), :3100), PWRTWSI with its field at bits 3-4
  * (:3199); timer 3 = 3.25 MHz (pxa988.c:564-567). APBC_TIMERS feeds the
  * AP timer block at 0xd4014000, the vendor TIMERS1 (regs-timers.h:16).
+ * The thermal sensor ("THERMALCLK", APBC_PXA988_DROTS) runs at 13 MHz,
+ * selection 0 (clock-pxa988.c:3330).
  */
 static const struct pxa988_apbc_clk apbc_clks[] = {
 	{PXA988_CLK_UART1, "uart1_clk", "clk_14m7", APBC_UART1, 4, 3, 1, 0},
@@ -184,6 +187,7 @@ static const struct pxa988_apbc_clk apbc_clks[] = {
 	{PXA988_CLK_I2C0, "i2c0_clk", "clk_33m", APBC_TWSI0, 4, 3, 0, 0},
 	{PXA988_CLK_TIMERS1, "timers1_clk", "clk_3m25", APBC_TIMERS, 4, 3, 3, 0},
 	{PXA988_CLK_I2C1, "i2c1_clk", "clk_33m", APBC_TWSI1, 4, 3, 0, 0},
+	{PXA988_CLK_THERMAL, "thermal_clk", "clk_13m", APBC_DROTS, 4, 3, 0, 0},
 };
 
 static const struct pxa988_apbc_clk apbcp_clks[] = {
@@ -900,7 +904,7 @@ static void __init pxa988_clk_init(struct device_node *np)
 	pxa988_gc_clk_init(pxa_unit);
 	pxa988_cpu_clk_init(pxa_unit);
 
-	/* 26 when every clock with an ID registered (lt02/CLOCKS.md) */
+	/* 27 when every clock with an ID registered (lt02/CLOCKS.md) */
 	for (i = 0, n = 0; i < NR_CLKS; i++)
 		if (pxa_unit->unit.clk_table[i])
 			n++;
