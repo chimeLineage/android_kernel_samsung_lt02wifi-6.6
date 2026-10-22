@@ -103,8 +103,23 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   (`CIU_CA9_WARM_RESET_VECTOR`, the ARM entry without the Thumb bit clang puts on
   `secondary_startup_arm`) and the APMU core 1 resets; the TWD gives the local timers. boot_completed
   went from 127 s to 65 s. The cores already run at 1205 MHz on both kernels (`lt02/tools/clocks-soc.py`
-  decodes the PLL and divider registers), so cpufreq is about power, not speed. The GPU runs at the
+  decodes the PLL and divider registers), so cpufreq is about power, not speed (below). The GPU runs at the
   vendor's boot rates, 416 MHz core and 312 MHz bus.
+
+- **CPU frequency** (2026-10-22): cpufreq-dt over the `cpu` clock of `clk-of-pxa988.c` with the
+  vendor's four points for this chip, 312/624 MHz from PLL1 624, 1066 from PLL2 and 1205 from PLL3P,
+  changed with the vendor's `core_fc_seq()` (`lt02/CLOCKS.md`). The voltage stays at the bootloader's
+  1313 mV, the vendor's level for 1205 MHz: every point runs above its own vendor voltage, so the
+  saving is the clock, not the voltage (the DVC levels are the next step). The kernel boots on
+  performance, as the vendor's userspace governor kept 1205 MHz, and the 17.1 switches to ondemand
+  at boot completed, sampling every 20 ms (2 ticks at HZ=100, the 6.6's minimum; the 3.4 took 10).
+  The private timers count core/8 and follow each change through the `twd` clock. Measured on the
+  tablet (`lt02/tools/cpufreq-pontos.sh`, `logs/medidas/cpufreq-pontos.csv`): the registers read
+  back each point; an md5 of 64 MiB takes 2290 ms at 312, 1090 at 624, 700 at 1066 and 590 at 1205;
+  a 5 s sleep takes 5030 to 5100 ms at every point (fork and exec of sleep included).
+  `lt02/tools/cpufreq-estresse.sh`: 48000 changes through every pair of points in 20.7 s with both
+  cores busy, no driver error, no lockup, the tablet's clock within 0.02 s of the PC's over the run.
+  Idle under ondemand, the cores spend most of the time at 312 MHz.
 
 - **I2C1 and the touch**: every transfer to the Zinitix touch hung (ICR kept START|TB, ISR bit 11 set,
   both lines high, 5 s timeout, five tries per transfer): an enabled PXA910-type unit takes the edges of
