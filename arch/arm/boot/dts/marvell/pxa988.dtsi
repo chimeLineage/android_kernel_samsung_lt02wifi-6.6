@@ -212,15 +212,16 @@
 			marvell,gpu = <&gpu>;
 		};
 
-		/* vendor addr-map.h: MPMU, APMU, APBC, APBCP */
+		/* vendor addr-map.h: MPMU, APMU, APBC, APBCP; regs-ciu.h: CIU */
 		soc_clocks: clock-controller@d4050000 {
 			compatible = "marvell,pxa988-clock";
 			reg = <0xd4050000 0x2000>,
 			      <0xd4282800 0x400>,
 			      <0xd4015000 0x1000>,
 			      <0xd403b000 0x1000>,
-			      <0xd4090000 0x200>;
-			reg-names = "mpmu", "apmu", "apbc", "apbcp", "apbspare";
+			      <0xd4090000 0x200>,
+			      <0xd4282c00 0x100>;
+			reg-names = "mpmu", "apmu", "apbc", "apbcp", "apbspare", "ciu";
 			#clock-cells = <1>;
 		};
 
