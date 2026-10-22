@@ -50,8 +50,8 @@
 
 	/*
 	 * The vendor's points for this chip with LPDDR2 at 533 MHz
-	 * (pxa988_op_array_z3ax_lpddr533, acpuclock-pxa988.c:481), one clock
-	 * for both cores. No opp-microvolt: the voltage stays at the
+	 * (pxa988_op_array_z3ax_lpddr533, acpuclock-pxa988.c:481) and 1248,
+	 * one clock for both cores. No opp-microvolt: the voltage stays at the
 	 * bootloader's 1313 mV, the vendor's level for the top point. The
 	 * vendor cpufreq driver declares 10 us per change
 	 * (pxa988-cpufreq.c:430).
@@ -114,6 +114,16 @@
 			opp-hz = /bits/ 64 <1205000000>;
 			clock-latency-ns = <10000>;
 			opp-suspend;
+		};
+
+		/*
+		 * PLL1 1248, the one point above the vendor's (+3.6%, DraVee's
+		 * mild overclock, clk-of-pxa988.c): a change to or from it can
+		 * take two frequency changes, through 1066.
+		 */
+		opp-1248000000 {
+			opp-hz = /bits/ 64 <1248000000>;
+			clock-latency-ns = <20000>;
 		};
 	};
 
