@@ -520,6 +520,20 @@ static void pxa_unmask_muxed_gpio(struct irq_data *d)
 	update_edge_detect(c);
 }
 
+/* The level of the pin, for a consumer that tells a real edge from a replayed one */
+static int pxa_gpio_irq_get_irqchip_state(struct irq_data *d,
+					  enum irqchip_irq_state which, bool *state)
+{
+	struct pxa_gpio_chip *pchip = irq_data_get_irq_chip_data(d);
+	unsigned int gpio = irqd_to_hwirq(d);
+	void __iomem *base = gpio_bank_base(&pchip->chip, gpio);
+
+	if (which != IRQCHIP_STATE_LINE_LEVEL)
+		return -EINVAL;
+	*state = !!(readl_relaxed(base + GPLR_OFFSET) & GPIO_bit(gpio));
+	return 0;
+}
+
 static struct irq_chip pxa_muxed_gpio_chip = {
 	.name		= "GPIO",
 	.irq_ack	= pxa_ack_muxed_gpio,
@@ -527,6 +541,7 @@ static struct irq_chip pxa_muxed_gpio_chip = {
 	.irq_unmask	= pxa_unmask_muxed_gpio,
 	.irq_set_type	= pxa_gpio_irq_type,
 	.irq_set_wake	= pxa_gpio_set_wake,
+	.irq_get_irqchip_state = pxa_gpio_irq_get_irqchip_state,
 };
 
 static int pxa_gpio_nums(struct platform_device *pdev)
