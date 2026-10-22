@@ -21,8 +21,13 @@
  *
  * The mode is the one the controller runs (active and total sizes from its
  * registers, the refresh measured from that interrupt at probe), and the
- * format the one the bootloader set (RGBA888 with red and blue swapped,
- * DRM's [AX]BGR8888), refused with an error if it is anything else.
+ * layer stays in the bootloader's RGBA888 format, refused with an error if it
+ * is anything else, with red and blue set per frame by SWAPRB. Set, as the
+ * bootloader leaves it, the layer reads B, G, R, A from memory (DRM's
+ * [AX]RGB8888): the vendor's PIX_FMT_RGBA888, red at bit 16, gets
+ * swaprb = ((pix_fmt & 1) ^ 1) ^ panel_rbswap with panel_rbswap 0
+ * (set_dma_control0(), drivers/video/pxa168fb_common.c of its 3.4). Clear,
+ * R, G, B, A ([AX]BGR8888, Android's RGBA_8888).
  */
 #include <linux/aperture.h>
 #include <linux/bitfield.h>
@@ -188,7 +193,19 @@ static void pxa988_lcd_enable(struct drm_simple_display_pipe *pipe,
 	drm_crtc_vblank_on(&pipe->crtc);
 }
 
-/* the controller back on the bootloader's framebuffer, black */
+/* red and blue in the order the frame's format has them (top of the file) */
+static void pxa988_lcd_set_order(struct pxa988_lcd *lcd, u32 format)
+{
+	u32 ctrl = readl(lcd->regs + LCD_SPU_DMA_CTRL0);
+	u32 want = ctrl & ~DMA_CTRL0_GRA_SWAPRB;
+
+	if (format == DRM_FORMAT_XRGB8888 || format == DRM_FORMAT_ARGB8888)
+		want |= DMA_CTRL0_GRA_SWAPRB;
+	if (want != ctrl)
+		writel(want, lcd->regs + LCD_SPU_DMA_CTRL0);
+}
+
+/* the controller back on the bootloader's framebuffer, black, in its order */
 static void pxa988_lcd_park(struct pxa988_lcd *lcd)
 {
 	if (!lcd->scan_cleared) {
@@ -197,6 +214,7 @@ static void pxa988_lcd_park(struct pxa988_lcd *lcd)
 		wmb();
 		lcd->scan_cleared = true;
 	}
+	pxa988_lcd_set_order(lcd, DRM_FORMAT_XRGB8888);
 	writel(lcd->scan_pitch, lcd->regs + LCD_CFG_GRA_PITCH);
 	writel(lcd->scan_addr, lcd->regs + LCD_CFG_GRA_START_ADDR0);
 }
@@ -227,6 +245,7 @@ static void pxa988_lcd_update(struct drm_simple_display_pipe *pipe,
 	 * its plane, visible, and this runs after disable(): stay parked.
 	 */
 	if (crtc->state->active && state->fb && state->visible) {
+		pxa988_lcd_set_order(lcd, state->fb->format->format);
 		writel(state->fb->pitches[0], lcd->regs + LCD_CFG_GRA_PITCH);
 		writel(drm_fb_dma_get_gem_addr(state->fb, state, 0),
 		       lcd->regs + LCD_CFG_GRA_START_ADDR0);
@@ -267,6 +286,8 @@ static const struct drm_simple_display_pipe_funcs pxa988_lcd_pipe_funcs = {
 };
 
 static const u32 pxa988_lcd_formats[] = {
+	DRM_FORMAT_XRGB8888,
+	DRM_FORMAT_ARGB8888,
 	DRM_FORMAT_XBGR8888,
 	DRM_FORMAT_ABGR8888,
 };
@@ -306,12 +327,11 @@ static int pxa988_lcd_read_mode(struct pxa988_lcd *lcd, int irq)
 	int hz_x1000;
 
 	if (!(ctrl & DMA_CTRL0_GRA_ENA) ||
-	    FIELD_GET(DMA_CTRL0_GRA_FORMAT, ctrl) != DMA_CTRL0_GRA_FORMAT_RGBA888 ||
-	    !(ctrl & DMA_CTRL0_GRA_SWAPRB))
+	    FIELD_GET(DMA_CTRL0_GRA_FORMAT, ctrl) != DMA_CTRL0_GRA_FORMAT_RGBA888)
 		return dev_err_probe(dev, -ENODEV,
 				     "graphics layer not as the bootloader leaves it: DMA_CTRL0 %#x\n",
 				     ctrl);
-	/* a per pixel alpha would show an XBGR8888 frame with X = 0 as nothing */
+	/* a per pixel alpha would show an X8 frame with X = 0 as nothing */
 	if (FIELD_GET(DMA_CTRL1_ALPHA_MODE, ctrl1) == DMA_CTRL1_ALPHA_MODE_GRA)
 		return dev_err_probe(dev, -ENODEV,
 				     "graphics layer blends by pixel alpha: DMA_CTRL1 %#x\n",
