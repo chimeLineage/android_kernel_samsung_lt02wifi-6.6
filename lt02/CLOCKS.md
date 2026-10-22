@@ -50,8 +50,9 @@ the vendor clears `APBC_FNCLKSEL(7)`, three bits).
 | `gc_clk` (45) | APMU + 0x0cc | b4 function + b5 AHB register clocks | 624 MHz, the vendor's top step (it scales 156-624 MHz, 156 idle: APMU_GC 0x00163840 on 3.4), since 2026-10-22 under the soc-thermal zone (416 before) | "core" of the GC1000 at 0xc0400000 | `gc_clk_enable()` :1737 |
 | `gc_bus_mix` (no ID) | APMU + 0x0cc | source b20-21, divider b17-19, change request b16 | source 1, divider 2: 624 / 2 = 312 MHz, programmed at init | parent of `gc_bus_clk` | clock-pxa988.c:1496-1500, :1614-1625 |
 | `gc_bus_clk` (46) | APMU + 0x0cc | b3 AXI clock | 312 MHz | "bus" of the GC1000 | `gc_aclk_enable()`, clock-pxa988.c:1546 |
-| `cpu` (60) | MPMU + 0x008 FCCR (source b29-31), APMU + 0x004 CCR (core b0-2, BUS_MC b3-5, BIU b6-8, L2 b9-11, request b24, allow b27, read status clear b31), + 0x00c CCSR (same dividers, AP/CP read status b25/b24), + 0x0a0 ISR (AP FC done b1), + 0x0c4 PLL_SEL (apclksel b2-3), MPMU + 0x01c PLL3CR b18 (source 1 is PLL3P) | 312 (PLL1 624 / 2), 624 (PLL1 624), 1066 (PLL2), 1205 (PLL3P, where the bootloader leaves it), 1248 MHz (PLL1 1248: source 1 with PLL3CR[18] clear, DraVee's mild overclock, reached through 1066) | both Cortex-A9s, through the OPP table of `pxa988.dtsi` and cpufreq-dt | acpuclock-pxa988.c:481-512 (`pxa988_op_array_z3ax_lpddr533`), `core_fc_seq()` :1284, `get_fc_lock()` :924, `put_fc_lock()` :958 |
+| `cpu` (60) | MPMU + 0x008 FCCR (source b29-31), APMU + 0x004 CCR (core b0-2, BUS_MC b3-5, BIU b6-8, L2 b9-11, request b24, allow b27, read status clear b31), + 0x00c CCSR (same dividers, AP/CP read status b25/b24), + 0x0a0 ISR (AP FC done b1), + 0x0c4 PLL_SEL (apclksel b2-3), MPMU + 0x01c PLL3CR b18 (source 1 is PLL3P); CIU 0xd4282c00 + 0x0c8/0x0cc, the L1/L2 SRAM timing (RTC/WTC) | 312 (PLL1 624 / 2), 624 (PLL1 624), 1066 (PLL2), 1205 (PLL3P, where the bootloader leaves it), 1248 MHz (PLL1 1248: source 1 with PLL3CR[18] clear, DraVee's mild overclock, reached through 1066) | both Cortex-A9s, through the OPP table of `pxa988.dtsi` and cpufreq-dt | acpuclock-pxa988.c:481-512 (`pxa988_op_array_z3ax_lpddr533`), `core_fc_seq()` :1284, `get_fc_lock()` :924, `put_fc_lock()` :958 |
 | `thermal_clk` (30) | APBC + 0x058 (DROTS) | APB clock layout, selection 0 | 13 MHz | the thermal sensor at 0xd4013200 | clock-pxa988.c:3330 ("THERMALCLK") |
+| `ddr` (62) | MPMU + 0x008 FCCR (ddrclksel, axiclksel1:0), APMU + 0x004 CCR (DDR and bus dividers, DDR and bus FC requests), + 0x0b0 MC_HW_SLP_TYPE (timing table index b3-5, table FC disable b6), + 0x0c4 PLL_SEL (the same selections, read back) | 156 (pll1_624 / 2 / 2, table 1, AXI 78), 312 (pll1_624 / 2, table 3, AXI 156), 533 MHz (PLL2P, table 5, AXI 266); the bootloader leaves 533 and programs the tables | the LPDDR2 controller, through the devfreq device of `drivers/devfreq/pxa988-ddr.c` | `ddr_axi_fc_seq()`, acpuclock-pxa988.c:1656; `lpddr533_axi_oparray_z3ax` |
 | `twd` (61) | APMU + 0x104 CC2SR (peri_clk_div b0-2, 1 at every point: checked at init, never written) | core / 8: 150.58 MHz at 1205 (26 MHz x 139 / 3 / 8) | the private timers (`timer@d1dfe600`) | acpuclock-pxa988.c:1022 (A0: periphclk = pclk / 4 / (div + 1)) |
 
 Vendor numbering: the device table counts UARTs, I2C, PWM and SD hosts as
@@ -78,8 +79,9 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
   does, and a `pxa988-clk: <clock>: source .. divider ..` line. The mix
   clock reads the rate back from the register. The PLL1 outputs are not
   rate-settable (no `CLK_SET_RATE_PARENT` on the mix).
-- CPU: no PLL is programmed and the voltage is not touched (DVC level 0,
-  1313 mV, the vendor's level for 1205 MHz and the highest). At init the
+- CPU: no PLL is programmed and the voltage is not the clock's: the DDR
+  device's rail raises it before a change up and lowers it after a change
+  down, through the cpufreq transition notifier. At init the
   driver checks peri_clk_div is 1 and computes each point's source from the
   PLL registers (PLL2 single-ended and PLL3 differential outputs, the
   vendor's `pll_post_div_tbl`); a point more than 0.1% away from its name,
@@ -90,26 +92,41 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
   source to FCCR and the dividers with the request to CCR, waits up to 1 ms
   for FC done, clears the request and releases the lock (read status clear
   pulse). The point is read back from CCSR and PLL_SEL; any other result is
-  an error with the registers in the log. The L1/L2 RTC/WTC values (CIU
-  + 0xc8/0xcc) stay at the bootloader's 1205 MHz ones, the vendor's values
-  for that voltage.
+  an error with the registers in the log. The L1/L2 SRAM timing (RTC/WTC,
+  CIU + 0xc8/0xcc) follows the point as in `core_fc_seq()`: the vendor's
+  `cpu_rtcwtc_ax` values (0x88888888/0x8444 up to 800 MHz,
+  0x99999999/0x9555 up to 1066, 0xaaaaaaaa/0xa555 above, 1248 included)
+  go in before a change up and after a change down, inside the lock, the
+  later one for the point the core runs at; init writes the current
+  point's. A slower point with a faster point's timing needs more than its
+  own voltage (the vendor's comment, acpuclock-pxa988.c:1261), and since the
+  rail the slow points run at 1050 mV.
+- DDR and AXI: one change, `ddr_axi_fc_seq()`, under the same lock and AP-CP
+  protocol as the core: sources to FCCR, the timing table index to
+  MC_HW_SLP_TYPE (table changes on), dividers and the DDR and bus requests to
+  CCR, the wait for FC done, the requests cleared. The memory controller runs
+  the table the bootloader programmed for the index (the vendor kernel never
+  writes them on the A0 stepping). The point is read back from PLL_SEL and
+  CCSR, as for the core.
 - TWD: a child of `cpu`, so the private timers hear every change through
   the clock notifier of `smp_twd.c` and reprogram their clock events. Its
   rate is the exact one of the PLL behind the point, divided by 8.
 - Nothing is disabled for being unused: APB clocks have no `is_enabled`,
   the gates are `CLK_IGNORE_UNUSED`. The bootloader's state stays until a
   driver takes the clock.
-- The driver ends with `pxa988-clk: 27 clocks registered` in the log (the
-  27 IDs of the table above: 24 on 2026-10-21 with the GPU clocks, then the
-  cpu, twd and thermal clocks on 2026-10-22), after a `pxa988-clk: cpu at 1205 MHz, TWD
-  at 150583333 Hz` line; a smaller number comes with a `failed to register`
-  line naming the clock.
-- The GPU clocks get the vendor's boot rates at init, 416 MHz core and 312
-  MHz bus, written as the vendor writes them: source, divider and frequency
+- The driver ends with `pxa988-clk: 28 clocks registered` in the log (the
+  28 IDs of the table above: 24 on 2026-10-21 with the GPU clocks, then the
+  cpu, twd, thermal and ddr clocks on 2026-10-22), after `pxa988-clk: cpu at
+  1205 MHz, TWD at 150583333 Hz` and `pxa988-clk: ddr at 533 MHz`; a smaller
+  number comes with a `failed to register` line naming the clock. Without
+  the APB spare or the CIU block mapped there is no cpu clock, and the log
+  says which.
+- The GPU clocks get their rates at init, 624 MHz core (the vendor's top
+  step, since 2026-10-22 under the soc-thermal zone; 416 before) and 312 MHz
+  bus, written as the vendor writes them: source, divider and frequency
   change request together, powered or not, then up to 500 us for the request
   to clear. The island is the power domain's
-  (`drivers/pmdomain/marvell/pxa988-gc-power.c`). 624/416 waits for thermal
-  control.
+  (`drivers/pmdomain/marvell/pxa988-gc-power.c`).
 - The timer clock is enabled from `time_init()`, before
   `calibrate_delay()`: the 10 us steps of the enable sequence are much
   shorter there. The vendor `pxa988_timer_init()` writes the register
@@ -140,7 +157,7 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
 - The watchdog clock has no rate: the 3.4 never states one. A watchdog
   driver needs it measured first.
 - No reset controller: RST is released by the clocks' enable, as in the 3.4.
-- Not registered (not needed by the boot now): LCD/DSI, GPU, VPU, USB,
+- Not registered (not needed by the boot now): LCD/DSI, VPU,
   camera, SSP, keypad, the other PWMs and the CP-side clocks.
 - No binding YAML for `marvell,pxa988-clock` yet: `make dtbs_check` will
   report the compatible as undocumented.

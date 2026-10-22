@@ -108,9 +108,8 @@ most of them USB HID and game controller drivers this tablet does not need; the 
 
 - **CPU frequency** (2026-10-22): cpufreq-dt over the `cpu` clock of `clk-of-pxa988.c` with the
   vendor's four points for this chip, 312/624 MHz from PLL1 624, 1066 from PLL2 and 1205 from PLL3P,
-  changed with the vendor's `core_fc_seq()` (`lt02/CLOCKS.md`). The voltage stays at the bootloader's
-  1313 mV, the vendor's level for 1205 MHz: every point runs above its own vendor voltage, so the
-  saving is the clock, not the voltage (the DVC levels are the next step). The kernel boots on
+  changed with the vendor's `core_fc_seq()` (`lt02/CLOCKS.md`). The voltage follows the point since
+  the DDR device's rail (the entry on the DDR and the rail below). The kernel boots on
   performance, as the vendor's userspace governor kept 1205 MHz, and the 17.1 switches to ondemand
   at boot completed, sampling every 20 ms (2 ticks at HZ=100, the 6.6's minimum; the 3.4 took 10).
   The private timers count core/8 and follow each change through the `twd` clock. Measured on the
@@ -135,6 +134,40 @@ most of them USB HID and game controller drivers this tablet does not need; the 
   20007 changes through every pair of the five points with no error. Scrolling
   (`medidas.csv` `u1-9017-gpu624-oc`): 30.85 fps (27.1 before), SurfaceFlinger frame-to-frame p50
   16 ms (33), app p90 61 ms (65).
+
+- **DDR frequency and the rail voltage** (2026-10-22, DraVee: "Tensao do DVFS: Sim, pode"). The LPDDR2
+  is a devfreq device (`drivers/devfreq/pxa988-ddr.c`) on the `ddr` clock, 156/312/533 MHz with the
+  bootloader's timing tables, following the cores through the passive governor: 156 with them at
+  312, 312 at 624, 533 from 1066 up. The same driver is the rail, as the vendor's `dvfs-pxa988.c`:
+  one BUCK1 voltage for the cores, the DDR and the GPU, the highest level any of them needs
+  (`freqs_cmb_ax`), the levels from the fused profile (profile 7 on this tablet: 1050/1137.5/1225/
+  1312.5 mV in BUCK1 steps), written to BUCK1's first level register over the power I2C. Up before
+  a change, down after it, and down only once 100 ms pass with no consumer needing more: a change
+  on the I2C takes 1.1 ms idle and 2.2 ms with both cores busy, so without the delay every
+  frequency change through two levels cost 2131 us in `lt02/tools/cpufreq-estresse.sh`; with it,
+  560 (506 with the rail held). `lt02/tools/trilho-descida.sh` checks both halves on the tablet.
+  The L1/L2 SRAM timing follows the point (`lt02/CLOCKS.md`): the 1205 MHz values the bootloader
+  leaves are, by the vendor's own comment, not for a slow point at 1050 mV. Idle, the screen off,
+  the rail sits at 1050 mV; the GPU at 624 MHz needs 1225, the cores at 1205/1248 or the DDR at 533
+  need 1312.5. Measured: 200000 changes through every pair of points with both cores checking md5,
+  plus 120 s each at 312 and 624 MHz on 1050 mV: 1122 runs, no error; `cpufreq-pontos.sh` reads
+  the vendor's SRAM timing back at every point. The standard load on the final kernel
+  (`u1-2a98b1a594a7`, `medidas.csv` `u1-2a98-final-3`, `-4`, `u1-2a98-gpuauto-5`, the tablet idle a
+  few minutes after boot): scrolling 29.9 to 30.3 fps (30.85 in the one run before the rail, the
+  runs of one build spread about 0.5), cold start of Settings 783 to 811 ms (820). Holding the GPU
+  island on gives 27.8, so its power cycling (28 times in a run) costs nothing measurable.
+  `lt02/tools/boots-android.sh`: 8 boots into Android in a row, all complete, 56 to 60 s each.
+
+  The vendor's own way to change the voltage, the PMU's DVC (four BUCK1 level registers picked by
+  the DVC1/DVC2 pins, GPIO43/44 in AF6, a write to `PMUM_DVC_AP` and 20 to 50 us), was tried the
+  same day and is not used: with the levels written as the vendor writes them (`DVC_WR`, levels
+  1 and 2 swapped at the PMIC) and `DVCR_VC_EN` set, the SoC hung at the next frequency change of
+  the cores or the DDR, even with the level held at 3, and once within a second of turning it on
+  with the DDR at 533 MHz: no kernel line, the watchdog reset, the PMIC's power-down log empty. The
+  vendor's kernel, running it in TWRP, also votes level 2 for the CP and the DSP, sets the LPM
+  auto voltage bits and never goes below level 2 (1225 mV); what of that the PMIC needs to follow
+  the pins is not known. Patches, logs and the registers of both kernels:
+  `~/Arquivo/Android/lt02wifi/saidas/t210-u1/dvc-falha/`.
 
 - **I2C1 and the touch**: every transfer to the Zinitix touch hung (ICR kept START|TB, ISR bit 11 set,
   both lines high, 5 s timeout, five tries per transfer): an enabled PXA910-type unit takes the edges of
