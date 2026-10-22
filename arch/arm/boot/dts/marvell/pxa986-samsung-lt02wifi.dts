@@ -47,9 +47,13 @@
 		bootargs = "console=tty0 loglevel=7 rdinit=/init";
 
 		/*
-		 * The panel keeps scanning the framebuffer the bootloader and
-		 * the vendor kernel set up: 1024x600, 32 bpp, 4096 byte lines,
-		 * red at bit 0 (fbinfo on the running 3.4, boot66/dump-20261020-1224).
+		 * The panel keeps scanning the framebuffer the bootloader set
+		 * up: 1024x600, 32 bpp, 4096 byte lines, B, G, R, A in memory
+		 * (DMA_CTRL0 0x08045140, RGBA888 with SWAPRB: see
+		 * drivers/gpu/drm/tiny/pxa988-lcd.c). The red at bit 0 fbinfo
+		 * read on 3.4 (boot66/dump-20261020-1224) was the format the
+		 * Android running then had set; the vendor's own puts red at
+		 * bit 16.
 		 */
 		framebuffer0: framebuffer@17000000 {
 			compatible = "simple-framebuffer";
@@ -57,7 +61,7 @@
 			width = <1024>;
 			height = <600>;
 			stride = <(1024 * 4)>;
-			format = "a8b8g8r8";
+			format = "a8r8g8b8";
 		};
 	};
 
