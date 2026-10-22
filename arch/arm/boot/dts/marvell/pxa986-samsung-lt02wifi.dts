@@ -344,6 +344,13 @@
 		/* bt532_ts_pdata: x_resolution 599, y_resolution 1023 */
 		touchscreen-size-x = <600>;
 		touchscreen-size-y = <1024>;
+		/*
+		 * The vendor's six buttons (BUTTON_MAPPING_KEY, bt532_ts.c):
+		 * menu and back, each between sense channels it reports as
+		 * KEY_DUMMY_*, which nothing reads
+		 */
+		linux,keycodes = <KEY_RESERVED KEY_MENU KEY_RESERVED
+				  KEY_RESERVED KEY_BACK KEY_RESERVED>;
 	};
 
 	backlight@64 {
