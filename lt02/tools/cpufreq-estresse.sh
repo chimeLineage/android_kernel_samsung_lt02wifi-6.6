@@ -1,6 +1,6 @@
 #!/bin/bash
-# Frequency change stress on the SM-T210's 6.6: N changes through every pair of
-# operating points (each point to each other one, both ways), on the userspace
+# Frequency change stress on the SM-T210's 6.6: N changes through every ordered pair
+# of the policy's operating points (scaling_available_frequencies), on the userspace
 # governor, while two md5 loops keep both cores busy. Then checks that the
 # kernel logged no pxa988-clk error, that cpufreq counted the changes, that the
 # registers hold the last point asked, and puts the governor back. Prints the
@@ -23,13 +23,24 @@ case "$N" in ''|*[!0-9]*) echo "N is not a number: $N"; exit 2 ;; esac
 gov=$(sh_t "cat $P/scaling_governor")
 antes=$(sh_t "cat $P/stats/total_trans")
 erros_antes=$(sh_t "dmesg | grep -c 'pxa988-clk: cpu:' || true")
-# every ordered pair of the four points, then back to 1205 at the end
+# every ordered pair of the policy's points, then back to 1205 at the end
 sh_t "P=$P; N=$N"'
 up() { read u r < /proc/uptime; echo $(( ${u%.*} * 1000 + (1${u#*.} - 100) * 10 )); }
 echo userspace > $P/scaling_governor
 (while :; do dd if=/dev/zero bs=1048576 count=16 2>/dev/null | md5sum >/dev/null; done) & c1=$!
 (while :; do dd if=/dev/zero bs=1048576 count=16 2>/dev/null | md5sum >/dev/null; done) & c2=$!
-seq="312000 624000 312000 1066000 312000 1205000 624000 1066000 624000 1205000 1066000 1205000"
+pts=$(cat $P/scaling_available_frequencies); seq=""; last=""
+# no point twice in a row: cpufreq does not count a write of the frequency it runs at
+for x in $pts; do for y in $pts; do
+    [ $x = $y ] && continue
+    [ "$x" = "$last" ] || seq="$seq $x"
+    seq="$seq $y"; last=$y
+done; done
+seq=${seq# }
+# the next round starts right after the last point: a first point equal to it is dropped
+[ "${seq%% *}" != "$last" ] || seq=${seq#* }
+# start from a point the first write changes
+echo $last > $P/scaling_setspeed
 i=0; a=$(up)
 while [ $i -lt $N ]; do
     for f in $seq; do echo $f > $P/scaling_setspeed; i=$((i + 1)); done

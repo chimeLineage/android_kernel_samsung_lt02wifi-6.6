@@ -16,7 +16,7 @@ mkdir -p "$T/bin" "$T/pol/stats"
 echo "312000 624000 1066000 1205000" > "$T/pol/scaling_available_frequencies"
 echo ondemand > "$T/pol/scaling_governor"
 echo 1205000 > "$T/pol/scaling_setspeed"
-: > "$T/trans" "$T/dmesg"
+: > "$T/trans"; : > "$T/dmesg"
 
 cat > "$T/bin/adb" <<EOF
 #!/bin/bash
@@ -79,8 +79,10 @@ grep -q 'adb is not root' "$T/out3" || falha "non-root: $(cat "$T/out3")"
 
 # stress: healthy
 run bash "$AQUI/cpufreq-estresse.sh" 120 > "$T/out4" 2>&1 || falha "healthy stress failed: $(cat "$T/out4")"
-grep -q '^changes=120 ' "$T/out4" || falha "stress count: $(cat "$T/out4")"
-grep -q 'total_trans 0 -> 120;' "$T/out4" || falha "stress trans: $(cat "$T/out4")"
+# whole rounds of the 12 ordered pairs of 4 points, no point twice in a row: 23 writes a round
+feitas=$(sed -n 's/^changes=\([0-9]*\) .*/\1/p' "$T/out4")
+[ -n "$feitas" ] && [ "$feitas" -ge 120 ] && [ $((feitas % 23)) = 0 ] || falha "stress count: $(cat "$T/out4")"
+grep -q "total_trans 0 -> $feitas;" "$T/out4" || falha "stress trans: $(cat "$T/out4")"
 grep -q 'core 1205 MHz at the end' "$T/out4" || falha "stress end point: $(cat "$T/out4")"
 [ "$(cat "$T/pol/scaling_governor")" = ondemand ] || falha "stress did not put the governor back"
 
