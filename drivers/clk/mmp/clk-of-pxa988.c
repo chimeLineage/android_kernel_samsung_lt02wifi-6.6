@@ -65,6 +65,8 @@
 #define APMU_PLL_SEL_STATUS	0x0c4
 #define APMU_GC			0x0cc	/* regs-apmu.h:48 */
 #define APMU_CC2SR		0x104
+#define CIU_CA9_CPU_CONF_SRAM_0	0x0c8	/* L1 read/write timing, regs-ciu.h:64 */
+#define CIU_CA9_CPU_CONF_SRAM_1	0x0cc	/* L2 */
 
 /* APB spare at 0xd4090000: PLL2 and PLL3 software control (clocks-soc.py) */
 #define APBS_PLL2SW		0x104
@@ -153,6 +155,7 @@ struct pxa988_clk_unit {
 	void __iomem *apbc_base;
 	void __iomem *apbcp_base;
 	void __iomem *apbs_base;
+	void __iomem *ciu_base;
 };
 
 /*
@@ -477,13 +480,14 @@ static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
  * the bootloader leaves the core. Each point keeps PERIPHCLK at core/8
  * (peri_clk_div 1 in all of them), so the driver never writes APMU_CC2.
  *
- * The voltage stays where the bootloader leaves it, DVC level 0 at
- * 1313 mV, the vendor's level for 1205 MHz and the highest of the four:
- * every point runs above its own vendor voltage, and the L1/L2 RTC/WTC
- * values the bootloader programs for 1205 MHz (CIU 0xc8/0xcc, 0xaaaaaaaa
- * and 0xa555 on the tablet) are the ones the vendor uses at that voltage
- * (the lowPP(RTC_highpp) case of its comment, acpuclock-pxa988.c:1261), so
- * they are not touched either.
+ * The voltage is not this driver's: the rail (drivers/devfreq/pxa988-ddr.c)
+ * raises it before a change up and lowers it after a change down, through
+ * the cpufreq transition notifier. The L1/L2 SRAM timing (RTC/WTC) follows
+ * the point as in the vendor's core_fc_seq(): a slower point with a faster
+ * point's timing needs more than its own voltage (its comment, acpuclock-
+ * pxa988.c:1261), so the target's timing goes in before a change up, with
+ * the voltage already raised, and after a change down, with it not yet
+ * lowered.
  */
 struct pxa988_cpu_op {
 	unsigned long rate;	/* the vendor's name for the point, in Hz */
@@ -507,11 +511,26 @@ static struct pxa988_cpu_op pxa988_cpu_ops[] = {
  * 1248 MHz is the one point above the vendor's (DraVee, 2026-10-22: "um
  * pouco de overclock ... mas nao seja exagerado"): +3.6%, from PLL1's VCO
  * through source 1 with PLL3CR[18] clear, so no PLL is programmed either,
- * at the 1313 mV every point runs at. Source 1 is PLL3P or PLL1 1248 by that
- * bit, which switches the clock under a core that runs from source 1: the
- * bit only changes with the core on another source.
+ * at the top voltage level (1313 mV) and the 1205 MHz SRAM timing. Source
+ * 1 is PLL3P or PLL1 1248 by that bit, which switches the clock under a
+ * core that runs from source 1: the bit only changes with the core on
+ * another source.
  */
 #define SEL_PLL1_1248		4
+
+/*
+ * cpu_rtcwtc_ax (acpuclock-pxa988.c:697): the L1 and L2 SRAM timing for the
+ * points up to each rate; a point above the last takes the last
+ * (__init_cpu_rtcwtc(), :702).
+ */
+static const struct pxa988_sram_timing {
+	unsigned long max_rate;
+	u32 l1, l2;
+} pxa988_sram_timings[] = {
+	{800000000, 0x88888888, 0x00008444},
+	{1066000000, 0x99999999, 0x00009555},
+	{1205000000, 0xaaaaaaaa, 0x0000a555},
+};
 
 /* pll_post_div_tbl (clock-pxa988.c:149): register value -> divider */
 static const u8 pxa988_pll_post_div[16] = {
@@ -526,6 +545,7 @@ struct pxa988_cpu_clk {
 	struct clk_hw hw;
 	void __iomem *mpmu;
 	void __iomem *apmu;
+	void __iomem *ciu;
 };
 
 #define to_pxa988_cpu_clk(_hw) container_of(_hw, struct pxa988_cpu_clk, hw)
@@ -557,6 +577,20 @@ static void pxa988_fc_put(struct pxa988_cpu_clk *c)
 
 	writel_relaxed(ccr | CCR_CORE_RD_ST_CLEAR, c->apmu + APMU_CCR);
 	writel_relaxed(ccr & ~CCR_CORE_RD_ST_CLEAR, c->apmu + APMU_CCR);
+}
+
+/* the SRAM timing for a core rate; called with fc_lock held */
+static void pxa988_sram_timing_set(struct pxa988_cpu_clk *c, unsigned long rate)
+{
+	const struct pxa988_sram_timing *t = &pxa988_sram_timings[0];
+
+	while (rate > t->max_rate && t < &pxa988_sram_timings[ARRAY_SIZE(pxa988_sram_timings) - 1])
+		t++;
+	if (readl_relaxed(c->ciu + CIU_CA9_CPU_CONF_SRAM_0) != t->l1 ||
+	    readl_relaxed(c->ciu + CIU_CA9_CPU_CONF_SRAM_1) != t->l2) {
+		writel_relaxed(t->l1, c->ciu + CIU_CA9_CPU_CONF_SRAM_0);
+		writel(t->l2, c->ciu + CIU_CA9_CPU_CONF_SRAM_1);
+	}
 }
 
 /* The source the core runs from now: PLL_SEL apclksel, 1 split by PLL3CR[18] */
@@ -638,13 +672,16 @@ static int pxa988_cpu_determine_rate(struct clk_hw *hw, struct clk_rate_request 
 
 /*
  * core_fc_seq() and set_core_freq() (acpuclock-pxa988.c:1284-1449), with
- * the lock taken and the interrupts off for the whole sequence: source,
- * dividers with the request, the wait for the AP FC done bit, the request
- * cleared. A stale done bit is cleared first, so the wait sees this change.
+ * the lock taken and the interrupts off for the whole sequence: the SRAM
+ * timing of a faster target, source, dividers with the request, the wait for
+ * the AP FC done bit, the request cleared, the SRAM timing of the point it
+ * runs at. A stale done bit is cleared first, so the wait sees this change.
+ * From a point that is none of the table's, the timing changes only once the
+ * change is done.
  */
 static int pxa988_cpu_fc(struct pxa988_cpu_clk *c, const struct pxa988_cpu_op *op)
 {
-	const struct pxa988_cpu_op *now;
+	const struct pxa988_cpu_op *now, *from, *ran;
 	bool no_done = false;
 	unsigned long flags;
 	u32 ccsr, val, isr;
@@ -654,6 +691,9 @@ static int pxa988_cpu_fc(struct pxa988_cpu_clk *c, const struct pxa988_cpu_op *o
 	ret = pxa988_fc_get(c, &ccsr);
 	if (ret)
 		goto out_unlock;
+	from = pxa988_cpu_op_of(pxa988_cpu_cur_sel(c), ccsr);
+	if (from && from->rate < op->rate)
+		pxa988_sram_timing_set(c, op->rate);
 
 	val = readl_relaxed(c->apmu + APMU_CP_CCR);
 	if (!(val & CCR_CORE_ALLOW_SPD_CHG)) {
@@ -680,6 +720,11 @@ static int pxa988_cpu_fc(struct pxa988_cpu_clk *c, const struct pxa988_cpu_op *o
 	writel_relaxed(isr & ~ISR_AP_FC_DONE, c->apmu + APMU_ISR);
 	writel_relaxed(readl_relaxed(c->apmu + APMU_CCR) & ~CCR_CORE_FREQ_CHG_REQ,
 		       c->apmu + APMU_CCR);
+	if (!no_done) {
+		ran = pxa988_cpu_op_of(pxa988_cpu_cur_sel(c), readl_relaxed(c->apmu + APMU_CCSR));
+		if (ran)
+			pxa988_sram_timing_set(c, ran->rate);
+	}
 	pxa988_fc_put(c);
 out_unlock:
 	spin_unlock_irqrestore(&fc_lock, flags);
@@ -805,10 +850,11 @@ static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
 	unsigned long src[5] = {624000000, 0, 0, 0, 1248000000};
 	struct pxa988_cpu_clk *c;
 	struct clk_hw *twd;
+	unsigned long flags, rate;
 	u32 cr, peri;
 	int i, ret;
 
-	if (!pxa_unit->apbs_base)
+	if (!pxa_unit->apbs_base || !pxa_unit->ciu_base)
 		return;
 	peri = FIELD_GET(CC2_PERI_DIV, readl_relaxed(pxa_unit->apmu_base + APMU_CC2SR));
 	if (peri != 1) {
@@ -846,6 +892,7 @@ static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
 		return;
 	c->mpmu = pxa_unit->mpmu_base;
 	c->apmu = pxa_unit->apmu_base;
+	c->ciu = pxa_unit->ciu_base;
 	init.name = "cpu";
 	init.ops = &pxa988_cpu_clk_ops;
 	c->hw.init = &init;
@@ -856,6 +903,13 @@ static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
 		return;
 	}
 	mmp_clk_add(&pxa_unit->unit, PXA988_CLK_CPU, c->hw.clk);
+	/* the timing of the point the core runs at, before any change; none from an unknown one */
+	rate = clk_hw_get_rate(&c->hw);
+	if (rate) {
+		spin_lock_irqsave(&fc_lock, flags);
+		pxa988_sram_timing_set(c, rate);
+		spin_unlock_irqrestore(&fc_lock, flags);
+	}
 
 	twd = kzalloc(sizeof(*twd), GFP_KERNEL);
 	if (!twd)
@@ -1180,6 +1234,10 @@ static void __init pxa988_clk_init(struct device_node *np)
 	pxa_unit->apbs_base = of_iomap(np, 4);
 	if (!pxa_unit->apbs_base)
 		pr_err("pxa988-clk: failed to map apb spare registers: no cpu clock\n");
+	/* and the SRAM timing of each point */
+	pxa_unit->ciu_base = of_iomap(np, 5);
+	if (!pxa_unit->ciu_base)
+		pr_err("pxa988-clk: failed to map ciu registers: no cpu clock\n");
 
 	mmp_clk_init(np, &pxa_unit->unit, NR_CLKS);
 	if (!pxa_unit->unit.clk_table) {
@@ -1203,6 +1261,8 @@ static void __init pxa988_clk_init(struct device_node *np)
 	return;
 
 unmap_apbs_region:
+	if (pxa_unit->ciu_base)
+		iounmap(pxa_unit->ciu_base);
 	if (pxa_unit->apbs_base)
 		iounmap(pxa_unit->apbs_base);
 	iounmap(pxa_unit->apbcp_base);
