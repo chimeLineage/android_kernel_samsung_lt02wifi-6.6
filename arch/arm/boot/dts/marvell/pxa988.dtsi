@@ -203,9 +203,13 @@
 		 */
 		ddr: memory-controller@c0100000 {
 			compatible = "marvell,pxa988-ddr";
-			reg = <0xc0100000 0x10000>;
+			/* the controller, the fuses (AXI + 0x1410), APMU_GEU */
+			reg = <0xc0100000 0x10000>,
+			      <0xd4201410 0x14>,
+			      <0xd4282868 0x4>;
 			clocks = <&soc_clocks PXA988_CLK_DDR>;
 			operating-points-v2 = <&ddr_opp_table>;
+			marvell,gpu = <&gpu>;
 		};
 
 		/* vendor addr-map.h: MPMU, APMU, APBC, APBCP */

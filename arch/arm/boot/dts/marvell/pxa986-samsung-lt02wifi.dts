@@ -431,6 +431,26 @@
 				/* the time TWRP's vendor kernel keeps too */
 				marvell,base-in-user-data;
 			};
+
+			regulators {
+				/*
+				 * VCC_MAIN, the rail of the cores, the DDR and the GPU
+				 * (vendor dvfs-pxa988.c). The hardware DVC is off
+				 * (PMUM_DVCR 0), so BUCK1's first level register is the
+				 * voltage; the PXA988 DDR driver sets it from the fused
+				 * profile. 12.5 mV/us and 10 us to settle, the vendor's
+				 * get_stable_ticks(); 1050-1350 mV covers every profile.
+				 */
+				buck1: buck1 {
+					regulator-name = "vcc_main";
+					regulator-min-microvolt = <1050000>;
+					regulator-max-microvolt = <1350000>;
+					regulator-ramp-delay = <12500>;
+					regulator-settling-time-up-us = <10>;
+					regulator-always-on;
+					regulator-boot-on;
+				};
+			};
 		};
 
 		/*
@@ -455,4 +475,9 @@
 			summit,disable-thermistor-monitor;
 		};
 	};
+};
+
+/* the rail of the cores, the DDR and the GPU, at the fused profile's levels */
+&ddr {
+	vdd-supply = <&buck1>;
 };
