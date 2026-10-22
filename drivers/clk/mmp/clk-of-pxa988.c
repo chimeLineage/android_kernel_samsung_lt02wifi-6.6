@@ -488,7 +488,18 @@ static struct pxa988_cpu_op pxa988_cpu_ops[] = {
 	{624000000, 0, 0, 1, 0, 1},	/* PLL1 624, L2 312, DDR 312, bus 156 */
 	{1066000000, 2, 0, 1, 0, 1},	/* PLL2, L2 533, DDR 533, bus 266 */
 	{1205000000, 1, 0, 1, 0, 1},	/* PLL3P, L2 602, DDR 602, bus 301 */
+	{1248000000, 4, 0, 1, 0, 1},	/* PLL1 1248, L2 624, DDR 624, bus 312 */
 };
+
+/*
+ * 1248 MHz is the one point above the vendor's (DraVee, 2026-10-22: "um
+ * pouco de overclock ... mas nao seja exagerado"): +3.6%, from PLL1's VCO
+ * through source 1 with PLL3CR[18] clear, so no PLL is programmed either,
+ * at the 1313 mV every point runs at. Source 1 is PLL3P or PLL1 1248 by that
+ * bit, which switches the clock under a core that runs from source 1: the
+ * bit only changes with the core on another source.
+ */
+#define SEL_PLL1_1248		4
 
 /* pll_post_div_tbl (clock-pxa988.c:149): register value -> divider */
 static const u8 pxa988_pll_post_div[16] = {
@@ -543,7 +554,7 @@ static unsigned int pxa988_cpu_cur_sel(struct pxa988_cpu_clk *c)
 				     readl_relaxed(c->apmu + APMU_PLL_SEL_STATUS));
 
 	if (sel == 1 && !(readl_relaxed(c->mpmu + MPMU_PLL3CR) & PLL3CR_PCLK_1248_SEL))
-		return 4;	/* PLL1 1248, which no point uses */
+		return SEL_PLL1_1248;
 	return sel;
 }
 
@@ -619,22 +630,13 @@ static int pxa988_cpu_determine_rate(struct clk_hw *hw, struct clk_rate_request 
  * dividers with the request, the wait for the AP FC done bit, the request
  * cleared. A stale done bit is cleared first, so the wait sees this change.
  */
-static int pxa988_cpu_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long parent_rate)
+static int pxa988_cpu_fc(struct pxa988_cpu_clk *c, const struct pxa988_cpu_op *op)
 {
-	struct pxa988_cpu_clk *c = to_pxa988_cpu_clk(hw);
-	const struct pxa988_cpu_op *op = NULL, *now;
+	const struct pxa988_cpu_op *now;
 	bool no_done = false;
 	unsigned long flags;
 	u32 ccsr, val, isr;
-	int i, ret;
-
-	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++)
-		if (pxa988_cpu_ops[i].rate == rate && pxa988_cpu_ops[i].exact)
-			op = &pxa988_cpu_ops[i];
-	if (!op) {
-		pr_err("pxa988-clk: cpu: %lu Hz is not a usable operating point\n", rate);
-		return -EINVAL;
-	}
+	int ret;
 
 	spin_lock_irqsave(&fc_lock, flags);
 	ret = pxa988_fc_get(c, &ccsr);
@@ -649,7 +651,8 @@ static int pxa988_cpu_set_rate(struct clk_hw *hw, unsigned long rate, unsigned l
 	writel_relaxed(readl_relaxed(c->apmu + APMU_ISR) & ~ISR_AP_FC_DONE, c->apmu + APMU_ISR);
 
 	val = readl_relaxed(c->mpmu + MPMU_FCCR);
-	val = (val & ~FCCR_MOHCLKSEL) | FIELD_PREP(FCCR_MOHCLKSEL, op->sel);
+	val = (val & ~FCCR_MOHCLKSEL) |
+	      FIELD_PREP(FCCR_MOHCLKSEL, op->sel == SEL_PLL1_1248 ? 1 : op->sel);
 	writel_relaxed(val, c->mpmu + MPMU_FCCR);
 
 	val = readl_relaxed(c->apmu + APMU_CCR);
@@ -670,19 +673,74 @@ out_unlock:
 	spin_unlock_irqrestore(&fc_lock, flags);
 	if (no_done)
 		pr_err("pxa988-clk: cpu: no FC done for %lu MHz (APMU_ISR 0x%08x)\n",
-		       rate / 1000000, isr);
+		       op->rate / 1000000, isr);
 	if (ret)
 		return ret;
 
 	now = pxa988_cpu_cur_op(c, &ccsr);
 	if (now != op) {
-		pr_err("pxa988-clk: cpu: asked %lu MHz, runs %lu MHz (FCCR 0x%08x CCR 0x%08x CCSR 0x%08x PLL_SEL 0x%08x)\n",
-		       rate / 1000000, now ? now->rate / 1000000 : 0,
+		pr_err("pxa988-clk: cpu: asked %lu MHz, runs %lu MHz (FCCR 0x%08x CCR 0x%08x CCSR 0x%08x PLL_SEL 0x%08x PLL3CR 0x%08x)\n",
+		       op->rate / 1000000, now ? now->rate / 1000000 : 0,
 		       readl_relaxed(c->mpmu + MPMU_FCCR), readl_relaxed(c->apmu + APMU_CCR),
-		       ccsr, readl_relaxed(c->apmu + APMU_PLL_SEL_STATUS));
+		       ccsr, readl_relaxed(c->apmu + APMU_PLL_SEL_STATUS),
+		       readl_relaxed(c->mpmu + MPMU_PLL3CR));
 		return -EIO;
 	}
 	return 0;
+}
+
+static const struct pxa988_cpu_op *pxa988_cpu_usable(unsigned long rate)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++)
+		if (pxa988_cpu_ops[i].rate == rate && pxa988_cpu_ops[i].exact)
+			return &pxa988_cpu_ops[i];
+	return NULL;
+}
+
+static int pxa988_cpu_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long parent_rate)
+{
+	struct pxa988_cpu_clk *c = to_pxa988_cpu_clk(hw);
+	const struct pxa988_cpu_op *op = pxa988_cpu_usable(rate), *bridge;
+	unsigned int cur;
+	unsigned long flags;
+	bool want_pll3p;
+	u32 pll3cr;
+	int ret;
+
+	if (!op) {
+		pr_err("pxa988-clk: cpu: %lu Hz is not a usable operating point\n", rate);
+		return -EINVAL;
+	}
+	if (op->sel != 1 && op->sel != SEL_PLL1_1248)
+		return pxa988_cpu_fc(c, op);
+
+	/* source 1: PLL3CR[18] has to be right before the change, flipped off source 1 */
+	want_pll3p = op->sel == 1;
+	pll3cr = readl_relaxed(c->mpmu + MPMU_PLL3CR);
+	if (!!(pll3cr & PLL3CR_PCLK_1248_SEL) != want_pll3p) {
+		cur = pxa988_cpu_cur_sel(c);
+		if (cur == 1 || cur == SEL_PLL1_1248) {
+			bridge = pxa988_cpu_usable(1066000000) ?: pxa988_cpu_usable(624000000);
+			if (!bridge) {
+				pr_err("pxa988-clk: cpu: no point off source 1 to change PLL3CR[18] from\n");
+				return -EINVAL;
+			}
+			ret = pxa988_cpu_fc(c, bridge);
+			if (ret)
+				return ret;
+		}
+		spin_lock_irqsave(&fc_lock, flags);
+		pll3cr = readl_relaxed(c->mpmu + MPMU_PLL3CR);
+		if (want_pll3p)
+			pll3cr |= PLL3CR_PCLK_1248_SEL;
+		else
+			pll3cr &= ~PLL3CR_PCLK_1248_SEL;
+		writel(pll3cr, c->mpmu + MPMU_PLL3CR);
+		spin_unlock_irqrestore(&fc_lock, flags);
+	}
+	return pxa988_cpu_fc(c, op);
 }
 
 static const struct clk_ops pxa988_cpu_clk_ops = {
@@ -732,7 +790,7 @@ static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
 {
 	struct clk_init_data init = {}, twd_init = {};
 	static const char * const twd_parent[] = {"cpu"};
-	unsigned long src[4] = {624000000};
+	unsigned long src[5] = {624000000, 0, 0, 0, 1248000000};
 	struct pxa988_cpu_clk *c;
 	struct clk_hw *twd;
 	u32 cr, peri;
@@ -753,7 +811,7 @@ static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
 					 readl_relaxed(pxa_unit->apbs_base + APBS_PLL2SW),
 					 PLLSW_DIVSELSE);
 	cr = readl_relaxed(pxa_unit->mpmu_base + MPMU_PLL3CR);
-	if ((cr & PLL3CR_PU) && (cr & PLL3CR_PCLK_1248_SEL))
+	if (cr & PLL3CR_PU)
 		src[1] = pxa988_pll_rate(cr, PLL3CR_FBD, PLL3CR_REFD,
 					 readl_relaxed(pxa_unit->apbs_base + APBS_PLL3SW),
 					 PLLSW_DIVSELDIFF);
