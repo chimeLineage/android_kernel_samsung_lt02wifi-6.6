@@ -91,6 +91,27 @@
 		};
 	};
 
+	/*
+	 * The vendor's DDR points for this chip with LPDDR2 533
+	 * (lpddr533_axi_oparray_z3ax), the AXI changing with them: 156
+	 * (AXI 78), 312 (AXI 156), 533 (AXI 266).
+	 */
+	ddr_opp_table: opp-table-ddr {
+		compatible = "operating-points-v2";
+
+		opp-156000000 {
+			opp-hz = /bits/ 64 <156000000>;
+		};
+
+		opp-312000000 {
+			opp-hz = /bits/ 64 <312000000>;
+		};
+
+		opp-533000000 {
+			opp-hz = /bits/ 64 <533000000>;
+		};
+	};
+
 	cpu_opp_table: opp-table-cpu {
 		compatible = "operating-points-v2";
 		opp-shared;
@@ -174,6 +195,17 @@
 			arm,data-latency = <2 1 1>;
 			arm,dynamic-clock-gating = <1>;
 			arm,standby-mode = <1>;
+		};
+
+		/*
+		 * The DDR controller (vendor addr-map.h DMCU), as the device whose
+		 * frequency follows the cores (drivers/devfreq/pxa988-ddr.c)
+		 */
+		ddr: memory-controller@c0100000 {
+			compatible = "marvell,pxa988-ddr";
+			reg = <0xc0100000 0x10000>;
+			clocks = <&soc_clocks PXA988_CLK_DDR>;
+			operating-points-v2 = <&ddr_opp_table>;
 		};
 
 		/* vendor addr-map.h: MPMU, APMU, APBC, APBCP */
