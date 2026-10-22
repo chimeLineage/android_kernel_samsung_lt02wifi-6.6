@@ -9,7 +9,8 @@ lineage-17.1 `da1fdc6a`), under `arch/arm/mach-mmp/` (`regs-*.h` and
 `clock-controller@d4050000` in `pxa988.dtsi`.
 
 Bases (addr-map.h:34-43): MPMU 0xd4050000, APMU 0xd4282800 (AXI 0xd4200000
-+ 0x82800), APBC 0xd4015000, APBCP 0xd403b000.
++ 0x82800), APBC 0xd4015000, APBCP 0xd403b000, APB spare 0xd4090000 (the PLL2
+and PLL3 software control registers at + 0x104 and + 0x108).
 
 APB register bits (regs-apbc.h:156-163): b0 APBCLK (bus clock), b1 FNCLK
 (function clock), b2 RST (reset), b4-6 FNCLKSEL (function clock selection;
@@ -49,6 +50,8 @@ the vendor clears `APBC_FNCLKSEL(7)`, three bits).
 | `gc_clk` (45) | APMU + 0x0cc | b4 function + b5 AHB register clocks | 416 MHz, the vendor's boot rate (it scales 156-624 MHz, 156 idle: APMU_GC 0x00163840 on 3.4) | "core" of the GC1000 at 0xc0400000 | `gc_clk_enable()` :1737 |
 | `gc_bus_mix` (no ID) | APMU + 0x0cc | source b20-21, divider b17-19, change request b16 | source 1, divider 2: 624 / 2 = 312 MHz, programmed at init | parent of `gc_bus_clk` | clock-pxa988.c:1496-1500, :1614-1625 |
 | `gc_bus_clk` (46) | APMU + 0x0cc | b3 AXI clock | 312 MHz | "bus" of the GC1000 | `gc_aclk_enable()`, clock-pxa988.c:1546 |
+| `cpu` (60) | MPMU + 0x008 FCCR (source b29-31), APMU + 0x004 CCR (core b0-2, BUS_MC b3-5, BIU b6-8, L2 b9-11, request b24, allow b27, read status clear b31), + 0x00c CCSR (same dividers, AP/CP read status b25/b24), + 0x0a0 ISR (AP FC done b1), + 0x0c4 PLL_SEL (apclksel b2-3), MPMU + 0x01c PLL3CR b18 (source 1 is PLL3P) | 312 (PLL1 624 / 2), 624 (PLL1 624), 1066 (PLL2), 1205 MHz (PLL3P, where the bootloader leaves it) | both Cortex-A9s, through the OPP table of `pxa988.dtsi` and cpufreq-dt | acpuclock-pxa988.c:481-512 (`pxa988_op_array_z3ax_lpddr533`), `core_fc_seq()` :1284, `get_fc_lock()` :924, `put_fc_lock()` :958 |
+| `twd` (61) | APMU + 0x104 CC2SR (peri_clk_div b0-2, 1 at every point: checked at init, never written) | core / 8: 150.58 MHz at 1205 (26 MHz x 139 / 3 / 8) | the private timers (`timer@d1dfe600`) | acpuclock-pxa988.c:1022 (A0: periphclk = pclk / 4 / (div + 1)) |
 
 Vendor numbering: the device table counts UARTs, I2C, PWM and SD hosts as
 the DT does (pxa988.c:834-846: uart1 0xd4017000, pwm4 0xd401ac00, sdh1-3);
@@ -74,12 +77,32 @@ the clock registers count PWM and SDH from 0. PWM4 is the vendor clock
   does, and a `pxa988-clk: <clock>: source .. divider ..` line. The mix
   clock reads the rate back from the register. The PLL1 outputs are not
   rate-settable (no `CLK_SET_RATE_PARENT` on the mix).
+- CPU: no PLL is programmed and the voltage is not touched (DVC level 0,
+  1313 mV, the vendor's level for 1205 MHz and the highest). At init the
+  driver checks peri_clk_div is 1 and computes each point's source from the
+  PLL registers (PLL2 single-ended and PLL3 differential outputs, the
+  vendor's `pll_post_div_tbl`); a point more than 0.1% away from its name,
+  or whose PLL is off, stays out with a `pxa988-clk: cpu: N MHz left out`
+  line. A change is `core_fc_seq()`: under a spinlock with the interrupts
+  off, the AP takes the AP-CP lock (a read of CCSR, until AP read status is
+  set and CP clear), checks the CP's vote, clears a stale FC done, writes the
+  source to FCCR and the dividers with the request to CCR, waits up to 1 ms
+  for FC done, clears the request and releases the lock (read status clear
+  pulse). The point is read back from CCSR and PLL_SEL; any other result is
+  an error with the registers in the log. The L1/L2 RTC/WTC values (CIU
+  + 0xc8/0xcc) stay at the bootloader's 1205 MHz ones, the vendor's values
+  for that voltage.
+- TWD: a child of `cpu`, so the private timers hear every change through
+  the clock notifier of `smp_twd.c` and reprogram their clock events. Its
+  rate is the exact one of the PLL behind the point, divided by 8.
 - Nothing is disabled for being unused: APB clocks have no `is_enabled`,
   the gates are `CLK_IGNORE_UNUSED`. The bootloader's state stays until a
   driver takes the clock.
-- The driver ends with `pxa988-clk: 24 clocks registered` in the log (the
-  24 IDs of the table above, 2026-10-21 with the GPU clocks); a smaller number
-  comes with a `failed to register` line naming the clock.
+- The driver ends with `pxa988-clk: 26 clocks registered` in the log (the
+  26 IDs of the table above: 24 on 2026-10-21 with the GPU clocks, and the
+  cpu and twd clocks on 2026-10-22), after a `pxa988-clk: cpu at 1205 MHz, TWD
+  at 150583333 Hz` line; a smaller number comes with a `failed to register`
+  line naming the clock.
 - The GPU clocks get the vendor's boot rates at init, 416 MHz core and 312
   MHz bus, written as the vendor writes them: source, divider and frequency
   change request together, powered or not, then up to 500 us for the request

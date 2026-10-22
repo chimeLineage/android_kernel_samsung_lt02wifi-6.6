@@ -19,9 +19,11 @@
  * bootloader left running keeps running until a driver takes it.
  */
 
+#include <linux/bitfield.h>
 #include <linux/clk-provider.h>
 #include <linux/delay.h>
 #include <linux/io.h>
+#include <linux/iopoll.h>
 #include <linux/kernel.h>
 #include <linux/of_address.h>
 #include <linux/slab.h>
@@ -43,15 +45,28 @@
 #define APBC_TWSI1		0x060
 #define APBCP_PWRTWSI		0x028
 
-/* MPMU at 0xd4050000 (regs-mpmu.h:50) */
+/* MPMU at 0xd4050000 (regs-mpmu.h:18-28, :50) */
+#define MPMU_FCCR		0x008
+#define MPMU_PLL3CR		0x01c
+#define MPMU_PLL2CR		0x034
 #define MPMU_WDTPCR		0x200
 
-/* APMU at 0xd4282800 (regs-apmu.h:38-39, :56 for PXA988) */
+/* APMU at 0xd4282800 (regs-apmu.h:38-39, :56 for PXA988, :74-94) */
+#define APMU_CP_CCR		0x000
+#define APMU_CCR		0x004
+#define APMU_CCSR		0x00c
 #define APMU_SDH0		0x054
 #define APMU_SDH1		0x058
 #define APMU_SDH2		0x0e0
 #define APMU_USB		0x05c	/* regs-apmu.h:40 */
+#define APMU_ISR		0x0a0
+#define APMU_PLL_SEL_STATUS	0x0c4
 #define APMU_GC			0x0cc	/* regs-apmu.h:48 */
+#define APMU_CC2SR		0x104
+
+/* APB spare at 0xd4090000: PLL2 and PLL3 software control (clocks-soc.py) */
+#define APBS_PLL2SW		0x104
+#define APBS_PLL3SW		0x108
 
 /* APB clock control bits (regs-apbc.h:156-163) */
 #define APBC_APBCLK		BIT(0)
@@ -87,7 +102,36 @@
 #define GC_SEL_WIDTH		2
 #define GC_DIV_WIDTH		3
 
-#define NR_CLKS			(PXA988_CLK_GC_BUS + 1)
+/*
+ * Core frequency change (acpuclock-pxa988.c:55-160, the pmum_fccr,
+ * pmua_cc, pmua_dm_cc, pmua_cc2 and pmua_pllsel unions; clock-pxa988.c:60-100
+ * for the PLL registers). APMU_CCR and APMU_CCSR share the divider fields.
+ */
+#define FCCR_MOHCLKSEL		GENMASK(31, 29)	/* core source */
+#define CC_CORE_DIV		GENMASK(2, 0)
+#define CC_BUS_MC_DIV		GENMASK(5, 3)	/* DDR interface (pdclk) */
+#define CC_BIU_DIV		GENMASK(8, 6)	/* bus interface (baclk) */
+#define CC_L2_DIV		GENMASK(11, 9)
+#define CCR_CORE_FREQ_CHG_REQ	BIT(24)
+#define CCR_CORE_ALLOW_SPD_CHG	BIT(27)		/* also in APMU_CP_CCR, the CP's vote */
+#define CCR_CORE_RD_ST_CLEAR	BIT(31)
+#define CCSR_CP_RD_STATUS	BIT(24)
+#define CCSR_AP_RD_STATUS	BIT(25)
+#define ISR_AP_FC_DONE		BIT(1)
+#define PLLSEL_APCLKSEL		GENMASK(3, 2)
+#define CC2_PERI_DIV		GENMASK(2, 0)
+#define PLL2CR_EN		BIT(8)
+#define PLL2CR_CTRL		BIT(9)		/* 1: software control through EN */
+#define PLL2CR_FBD		GENMASK(18, 10)
+#define PLL2CR_REFD		GENMASK(23, 19)
+#define PLL3CR_REFD		GENMASK(4, 0)
+#define PLL3CR_FBD		GENMASK(13, 5)
+#define PLL3CR_PCLK_1248_SEL	BIT(18)		/* core source 1 is PLL3P, not PLL1 1248 */
+#define PLL3CR_PU		BIT(19)
+#define PLLSW_DIVSELSE		GENMASK(7, 4)	/* single-ended output, PLL2 */
+#define PLLSW_DIVSELDIFF	GENMASK(11, 8)	/* differential output, PLL3P */
+
+#define NR_CLKS			(PXA988_CLK_TWD + 1)
 
 struct pxa988_clk_unit {
 	struct mmp_clk_unit unit;
@@ -95,6 +139,7 @@ struct pxa988_clk_unit {
 	void __iomem *apmu_base;
 	void __iomem *apbc_base;
 	void __iomem *apbcp_base;
+	void __iomem *apbs_base;
 };
 
 /*
@@ -405,6 +450,356 @@ static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
 	}
 }
 
+/*
+ * The core clock of both Cortex-A9s, with the vendor's operating points
+ * for this chip (pxa988_op_array_z3ax_lpddr533, acpuclock-pxa988.c:481, as
+ * the 3.4 prints them at boot with ddr_mode=1:
+ * boot66/dump-20261020-1224/last_kmsg.txt). No PLL is programmed: PLL1 624
+ * runs always, PLL2 at 1066 MHz feeds the DDR and PLL3P at 1205 MHz is where
+ * the bootloader leaves the core. Each point keeps PERIPHCLK at core/8
+ * (peri_clk_div 1 in all of them), so the driver never writes APMU_CC2.
+ *
+ * The voltage stays where the bootloader leaves it, DVC level 0 at
+ * 1313 mV, the vendor's level for 1205 MHz and the highest of the four:
+ * every point runs above its own vendor voltage, and the L1/L2 RTC/WTC
+ * values the bootloader programs for 1205 MHz (CIU 0xc8/0xcc, 0xaaaaaaaa
+ * and 0xa555 on the tablet) are the ones the vendor uses at that voltage
+ * (the lowPP(RTC_highpp) case of its comment, acpuclock-pxa988.c:1261), so
+ * they are not touched either.
+ */
+struct pxa988_cpu_op {
+	unsigned long rate;	/* the vendor's name for the point, in Hz */
+	u8 sel;			/* MPMU_FCCR mohclksel and PLL_SEL apclksel */
+	u8 core_div;		/* register values: each divides by n + 1 */
+	u8 l2_div;		/* from the core clock */
+	u8 bus_mc_div;		/* from the L2 clock */
+	u8 biu_div;		/* from the L2 clock */
+	unsigned long exact;	/* from the PLL registers at init; 0: unusable */
+};
+
+static struct pxa988_cpu_op pxa988_cpu_ops[] = {
+	{312000000, 0, 1, 0, 1, 1},	/* PLL1 624 / 2, L2 312, DDR 156, bus 156 */
+	{624000000, 0, 0, 1, 0, 1},	/* PLL1 624, L2 312, DDR 312, bus 156 */
+	{1066000000, 2, 0, 1, 0, 1},	/* PLL2, L2 533, DDR 533, bus 266 */
+	{1205000000, 1, 0, 1, 0, 1},	/* PLL3P, L2 602, DDR 602, bus 301 */
+};
+
+/* pll_post_div_tbl (clock-pxa988.c:149): register value -> divider */
+static const u8 pxa988_pll_post_div[16] = {
+	[0] = 1, [2] = 2, [4] = 3, [5] = 4, [7] = 6, [8] = 8,
+};
+
+/* the vendor polls the lock 100000 reads and the FC done 1000 reads */
+#define FC_LOCK_TIMEOUT_US	1000
+#define FC_DONE_TIMEOUT_US	1000
+
+struct pxa988_cpu_clk {
+	struct clk_hw hw;
+	void __iomem *mpmu;
+	void __iomem *apmu;
+};
+
+#define to_pxa988_cpu_clk(_hw) container_of(_hw, struct pxa988_cpu_clk, hw)
+
+static DEFINE_SPINLOCK(fc_lock);
+
+/*
+ * AP-CP frequency change exclusion (get_fc_lock(), acpuclock-pxa988.c:924):
+ * a read of APMU_CCSR claims the lock for the AP, which holds it once
+ * ap_rd_status is set and cp_rd_status clear. The CP never runs on this
+ * Wi-Fi tablet, but it is the register protocol. Called with fc_lock held.
+ */
+static int pxa988_fc_get(struct pxa988_cpu_clk *c, u32 *ccsr)
+{
+	int ret = readl_poll_timeout_atomic(c->apmu + APMU_CCSR, *ccsr,
+			(*ccsr & (CCSR_AP_RD_STATUS | CCSR_CP_RD_STATUS)) == CCSR_AP_RD_STATUS,
+			1, FC_LOCK_TIMEOUT_US);
+
+	if (ret)
+		pr_err("pxa988-clk: cpu: the CP holds the frequency change lock (APMU_CCSR 0x%08x)\n",
+		       *ccsr);
+	return ret;
+}
+
+/* put_fc_lock(), acpuclock-pxa988.c:958: a pulse on core_rd_st_clear */
+static void pxa988_fc_put(struct pxa988_cpu_clk *c)
+{
+	u32 ccr = readl_relaxed(c->apmu + APMU_CCR);
+
+	writel_relaxed(ccr | CCR_CORE_RD_ST_CLEAR, c->apmu + APMU_CCR);
+	writel_relaxed(ccr & ~CCR_CORE_RD_ST_CLEAR, c->apmu + APMU_CCR);
+}
+
+/* The source the core runs from now: PLL_SEL apclksel, 1 split by PLL3CR[18] */
+static unsigned int pxa988_cpu_cur_sel(struct pxa988_cpu_clk *c)
+{
+	unsigned int sel = FIELD_GET(PLLSEL_APCLKSEL,
+				     readl_relaxed(c->apmu + APMU_PLL_SEL_STATUS));
+
+	if (sel == 1 && !(readl_relaxed(c->mpmu + MPMU_PLL3CR) & PLL3CR_PCLK_1248_SEL))
+		return 4;	/* PLL1 1248, which no point uses */
+	return sel;
+}
+
+static const struct pxa988_cpu_op *pxa988_cpu_op_of(unsigned int sel, u32 cc)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++) {
+		const struct pxa988_cpu_op *op = &pxa988_cpu_ops[i];
+
+		if (op->sel == sel && op->core_div == FIELD_GET(CC_CORE_DIV, cc) &&
+		    op->l2_div == FIELD_GET(CC_L2_DIV, cc) &&
+		    op->bus_mc_div == FIELD_GET(CC_BUS_MC_DIV, cc) &&
+		    op->biu_div == FIELD_GET(CC_BIU_DIV, cc))
+			return op;
+	}
+	return NULL;
+}
+
+/* The point the core runs at, read from the status registers; NULL if none */
+static const struct pxa988_cpu_op *pxa988_cpu_cur_op(struct pxa988_cpu_clk *c, u32 *ccsr)
+{
+	unsigned long flags;
+	int ret;
+
+	spin_lock_irqsave(&fc_lock, flags);
+	ret = pxa988_fc_get(c, ccsr);
+	if (!ret)
+		pxa988_fc_put(c);
+	spin_unlock_irqrestore(&fc_lock, flags);
+	return ret ? NULL : pxa988_cpu_op_of(pxa988_cpu_cur_sel(c), *ccsr);
+}
+
+static unsigned long pxa988_cpu_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+{
+	struct pxa988_cpu_clk *c = to_pxa988_cpu_clk(hw);
+	const struct pxa988_cpu_op *op;
+	u32 ccsr = 0;
+
+	op = pxa988_cpu_cur_op(c, &ccsr);
+	if (op)
+		return op->rate;
+	pr_err("pxa988-clk: cpu: source %u with APMU_CCSR 0x%08x is none of the operating points\n",
+	       pxa988_cpu_cur_sel(c), ccsr);
+	return 0;
+}
+
+/* The fastest usable point at or below the rate asked, else the slowest */
+static int pxa988_cpu_determine_rate(struct clk_hw *hw, struct clk_rate_request *req)
+{
+	const struct pxa988_cpu_op *best = NULL, *low = NULL;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++) {
+		const struct pxa988_cpu_op *op = &pxa988_cpu_ops[i];
+
+		if (!op->exact)
+			continue;
+		if (!low)
+			low = op;
+		if (op->rate <= req->rate)
+			best = op;
+	}
+	if (!low)
+		return -EINVAL;
+	req->rate = (best ?: low)->rate;
+	return 0;
+}
+
+/*
+ * core_fc_seq() and set_core_freq() (acpuclock-pxa988.c:1284-1449), with
+ * the lock taken and the interrupts off for the whole sequence: source,
+ * dividers with the request, the wait for the AP FC done bit, the request
+ * cleared. A stale done bit is cleared first, so the wait sees this change.
+ */
+static int pxa988_cpu_set_rate(struct clk_hw *hw, unsigned long rate, unsigned long parent_rate)
+{
+	struct pxa988_cpu_clk *c = to_pxa988_cpu_clk(hw);
+	const struct pxa988_cpu_op *op = NULL, *now;
+	bool no_done = false;
+	unsigned long flags;
+	u32 ccsr, val, isr;
+	int i, ret;
+
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++)
+		if (pxa988_cpu_ops[i].rate == rate && pxa988_cpu_ops[i].exact)
+			op = &pxa988_cpu_ops[i];
+	if (!op) {
+		pr_err("pxa988-clk: cpu: %lu Hz is not a usable operating point\n", rate);
+		return -EINVAL;
+	}
+
+	spin_lock_irqsave(&fc_lock, flags);
+	ret = pxa988_fc_get(c, &ccsr);
+	if (ret)
+		goto out_unlock;
+
+	val = readl_relaxed(c->apmu + APMU_CP_CCR);
+	if (!(val & CCR_CORE_ALLOW_SPD_CHG)) {
+		pr_warn("pxa988-clk: cpu: the CP did not allow the change, voting for it\n");
+		writel_relaxed(val | CCR_CORE_ALLOW_SPD_CHG, c->apmu + APMU_CP_CCR);
+	}
+	writel_relaxed(readl_relaxed(c->apmu + APMU_ISR) & ~ISR_AP_FC_DONE, c->apmu + APMU_ISR);
+
+	val = readl_relaxed(c->mpmu + MPMU_FCCR);
+	val = (val & ~FCCR_MOHCLKSEL) | FIELD_PREP(FCCR_MOHCLKSEL, op->sel);
+	writel_relaxed(val, c->mpmu + MPMU_FCCR);
+
+	val = readl_relaxed(c->apmu + APMU_CCR);
+	val &= ~(CC_CORE_DIV | CC_L2_DIV | CC_BUS_MC_DIV | CC_BIU_DIV);
+	val |= FIELD_PREP(CC_CORE_DIV, op->core_div) | FIELD_PREP(CC_L2_DIV, op->l2_div) |
+	       FIELD_PREP(CC_BUS_MC_DIV, op->bus_mc_div) | FIELD_PREP(CC_BIU_DIV, op->biu_div) |
+	       CCR_CORE_ALLOW_SPD_CHG | CCR_CORE_FREQ_CHG_REQ;
+	writel(val, c->apmu + APMU_CCR);
+
+	ret = readl_poll_timeout_atomic(c->apmu + APMU_ISR, isr, isr & ISR_AP_FC_DONE,
+					1, FC_DONE_TIMEOUT_US);
+	no_done = ret;
+	writel_relaxed(isr & ~ISR_AP_FC_DONE, c->apmu + APMU_ISR);
+	writel_relaxed(readl_relaxed(c->apmu + APMU_CCR) & ~CCR_CORE_FREQ_CHG_REQ,
+		       c->apmu + APMU_CCR);
+	pxa988_fc_put(c);
+out_unlock:
+	spin_unlock_irqrestore(&fc_lock, flags);
+	if (no_done)
+		pr_err("pxa988-clk: cpu: no FC done for %lu MHz (APMU_ISR 0x%08x)\n",
+		       rate / 1000000, isr);
+	if (ret)
+		return ret;
+
+	now = pxa988_cpu_cur_op(c, &ccsr);
+	if (now != op) {
+		pr_err("pxa988-clk: cpu: asked %lu MHz, runs %lu MHz (FCCR 0x%08x CCR 0x%08x CCSR 0x%08x PLL_SEL 0x%08x)\n",
+		       rate / 1000000, now ? now->rate / 1000000 : 0,
+		       readl_relaxed(c->mpmu + MPMU_FCCR), readl_relaxed(c->apmu + APMU_CCR),
+		       ccsr, readl_relaxed(c->apmu + APMU_PLL_SEL_STATUS));
+		return -EIO;
+	}
+	return 0;
+}
+
+static const struct clk_ops pxa988_cpu_clk_ops = {
+	.recalc_rate = pxa988_cpu_recalc_rate,
+	.determine_rate = pxa988_cpu_determine_rate,
+	.set_rate = pxa988_cpu_set_rate,
+};
+
+/*
+ * PERIPHCLK, which the private timers (TWD) count: core / 4 / (peri_clk_div
+ * + 1) on the A0 stepping (get_cur_cpu_op(), acpuclock-pxa988.c:1022), core/8
+ * at every point. A child of the cpu clock so the TWD driver hears each
+ * change (twd_rate_change(), arch/arm/kernel/smp_twd.c), with the exact rate
+ * of the PLL behind the point: 1205 MHz is 26 MHz x 139 / 3.
+ */
+static unsigned long pxa988_twd_recalc_rate(struct clk_hw *hw, unsigned long parent_rate)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++)
+		if (pxa988_cpu_ops[i].rate == parent_rate && pxa988_cpu_ops[i].exact)
+			return pxa988_cpu_ops[i].exact / 8;
+	return parent_rate / 8;
+}
+
+static const struct clk_ops pxa988_twd_clk_ops = {
+	.recalc_rate = pxa988_twd_recalc_rate,
+};
+
+static u32 __init pxa988_field(u32 mask, u32 val)
+{
+	return (val & mask) >> __ffs(mask);
+}
+
+/* PLL2 single-ended or PLL3 differential output in Hz, 0 when off or unknown */
+static unsigned long __init pxa988_pll_rate(u32 cr, u32 fbd_mask, u32 refd_mask, u32 sw, u32 div_mask)
+{
+	unsigned int refd = pxa988_field(refd_mask, cr);
+	unsigned int div = pxa988_pll_post_div[pxa988_field(div_mask, sw)];
+
+	if (!refd || !div)
+		return 0;
+	return div_u64(26000000ULL * pxa988_field(fbd_mask, cr), refd * div);
+}
+
+static void __init pxa988_cpu_clk_init(struct pxa988_clk_unit *pxa_unit)
+{
+	struct clk_init_data init = {}, twd_init = {};
+	static const char * const twd_parent[] = {"cpu"};
+	unsigned long src[4] = {624000000};
+	struct pxa988_cpu_clk *c;
+	struct clk_hw *twd;
+	u32 cr, peri;
+	int i, ret;
+
+	if (!pxa_unit->apbs_base)
+		return;
+	peri = FIELD_GET(CC2_PERI_DIV, readl_relaxed(pxa_unit->apmu_base + APMU_CC2SR));
+	if (peri != 1) {
+		pr_err("pxa988-clk: cpu: peri_clk_div %u, the operating points need 1: no cpu clock\n",
+		       peri);
+		return;
+	}
+
+	cr = readl_relaxed(pxa_unit->mpmu_base + MPMU_PLL2CR);
+	if (!(cr & PLL2CR_CTRL) || (cr & PLL2CR_EN))	/* __pll2_is_enabled() */
+		src[2] = pxa988_pll_rate(cr, PLL2CR_FBD, PLL2CR_REFD,
+					 readl_relaxed(pxa_unit->apbs_base + APBS_PLL2SW),
+					 PLLSW_DIVSELSE);
+	cr = readl_relaxed(pxa_unit->mpmu_base + MPMU_PLL3CR);
+	if ((cr & PLL3CR_PU) && (cr & PLL3CR_PCLK_1248_SEL))
+		src[1] = pxa988_pll_rate(cr, PLL3CR_FBD, PLL3CR_REFD,
+					 readl_relaxed(pxa_unit->apbs_base + APBS_PLL3SW),
+					 PLLSW_DIVSELDIFF);
+
+	/* a point whose source is off or more than 0.1% away from its name stays out */
+	for (i = 0; i < ARRAY_SIZE(pxa988_cpu_ops); i++) {
+		struct pxa988_cpu_op *op = &pxa988_cpu_ops[i];
+		unsigned long exact = src[op->sel] / (op->core_div + 1);
+
+		if (abs_diff(exact, op->rate) > op->rate / 1000) {
+			pr_err("pxa988-clk: cpu: %lu MHz left out, its source gives %lu Hz\n",
+			       op->rate / 1000000, exact);
+			continue;
+		}
+		op->exact = exact;
+	}
+
+	c = kzalloc(sizeof(*c), GFP_KERNEL);
+	if (!c)
+		return;
+	c->mpmu = pxa_unit->mpmu_base;
+	c->apmu = pxa_unit->apmu_base;
+	init.name = "cpu";
+	init.ops = &pxa988_cpu_clk_ops;
+	c->hw.init = &init;
+	ret = clk_hw_register(NULL, &c->hw);
+	if (ret) {
+		pr_err("pxa988-clk: failed to register cpu: %d\n", ret);
+		kfree(c);
+		return;
+	}
+	mmp_clk_add(&pxa_unit->unit, PXA988_CLK_CPU, c->hw.clk);
+
+	twd = kzalloc(sizeof(*twd), GFP_KERNEL);
+	if (!twd)
+		return;
+	twd_init.name = "twd";
+	twd_init.ops = &pxa988_twd_clk_ops;
+	twd_init.parent_names = twd_parent;
+	twd_init.num_parents = 1;
+	twd->init = &twd_init;
+	ret = clk_hw_register(NULL, twd);
+	if (ret) {
+		pr_err("pxa988-clk: failed to register twd: %d\n", ret);
+		kfree(twd);
+		return;
+	}
+	mmp_clk_add(&pxa_unit->unit, PXA988_CLK_TWD, twd->clk);
+	pr_info("pxa988-clk: cpu at %lu MHz, TWD at %lu Hz\n",
+		clk_hw_get_rate(&c->hw) / 1000000, clk_hw_get_rate(twd));
+}
+
 static void __init pxa988_axi_periph_clk_init(struct pxa988_clk_unit *pxa_unit)
 {
 	struct mmp_clk_unit *unit = &pxa_unit->unit;
@@ -487,10 +882,15 @@ static void __init pxa988_clk_init(struct device_node *np)
 		goto unmap_apbc_region;
 	}
 
+	/* only the cpu clock needs it (the PLL post dividers): without it the rest still runs */
+	pxa_unit->apbs_base = of_iomap(np, 4);
+	if (!pxa_unit->apbs_base)
+		pr_err("pxa988-clk: failed to map apb spare registers: no cpu clock\n");
+
 	mmp_clk_init(np, &pxa_unit->unit, NR_CLKS);
 	if (!pxa_unit->unit.clk_table) {
 		pr_err("pxa988-clk: no memory for the clock table\n");
-		goto unmap_apbcp_region;
+		goto unmap_apbs_region;
 	}
 
 	mmp_register_fixed_rate_clks(&pxa_unit->unit, fixed_rate_clks,
@@ -498,15 +898,18 @@ static void __init pxa988_clk_init(struct device_node *np)
 	pxa988_apb_periph_clk_init(pxa_unit);
 	pxa988_axi_periph_clk_init(pxa_unit);
 	pxa988_gc_clk_init(pxa_unit);
+	pxa988_cpu_clk_init(pxa_unit);
 
-	/* 24 when every clock with an ID registered (lt02/CLOCKS.md) */
+	/* 26 when every clock with an ID registered (lt02/CLOCKS.md) */
 	for (i = 0, n = 0; i < NR_CLKS; i++)
 		if (pxa_unit->unit.clk_table[i])
 			n++;
 	pr_info("pxa988-clk: %d clocks registered\n", n);
 	return;
 
-unmap_apbcp_region:
+unmap_apbs_region:
+	if (pxa_unit->apbs_base)
+		iounmap(pxa_unit->apbs_base);
 	iounmap(pxa_unit->apbcp_base);
 unmap_apbc_region:
 	iounmap(pxa_unit->apbc_base);

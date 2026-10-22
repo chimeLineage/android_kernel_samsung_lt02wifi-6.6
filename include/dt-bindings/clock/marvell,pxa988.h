@@ -38,4 +38,8 @@
 #define PXA988_CLK_GC			45	/* GPU core (fclk) */
 #define PXA988_CLK_GC_BUS		46	/* GPU AXI bus (aclk) */
 
+/* the Cortex-A9 cores and their private timers (PERIPHCLK) */
+#define PXA988_CLK_CPU			60
+#define PXA988_CLK_TWD			61
+
 #endif
