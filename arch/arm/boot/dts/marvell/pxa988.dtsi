@@ -32,6 +32,8 @@
 			device_type = "cpu";
 			next-level-cache = <&l2>;
 			reg = <0>;
+			clocks = <&soc_clocks PXA988_CLK_CPU>;
+			operating-points-v2 = <&cpu_opp_table>;
 		};
 
 		cpu@1 {
@@ -39,6 +41,42 @@
 			device_type = "cpu";
 			next-level-cache = <&l2>;
 			reg = <1>;
+			clocks = <&soc_clocks PXA988_CLK_CPU>;
+			operating-points-v2 = <&cpu_opp_table>;
+		};
+	};
+
+	/*
+	 * The vendor's points for this chip with LPDDR2 at 533 MHz
+	 * (pxa988_op_array_z3ax_lpddr533, acpuclock-pxa988.c:481), one clock
+	 * for both cores. No opp-microvolt: the voltage stays at the
+	 * bootloader's 1313 mV, the vendor's level for the top point. The
+	 * vendor cpufreq driver declares 10 us per change
+	 * (pxa988-cpufreq.c:430).
+	 */
+	cpu_opp_table: opp-table-cpu {
+		compatible = "operating-points-v2";
+		opp-shared;
+
+		opp-312000000 {
+			opp-hz = /bits/ 64 <312000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-624000000 {
+			opp-hz = /bits/ 64 <624000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-1066000000 {
+			opp-hz = /bits/ 64 <1066000000>;
+			clock-latency-ns = <10000>;
+		};
+
+		opp-1205000000 {
+			opp-hz = /bits/ 64 <1205000000>;
+			clock-latency-ns = <10000>;
+			opp-suspend;
 		};
 	};
 
@@ -57,14 +95,15 @@
 		/*
 		 * The private timer of each Cortex-A9, one clock event per core
 		 * (the APB timer serves CPU0 only). It counts PERIPHCLK, core/8 at
-		 * the bootloader's 1205 MHz (APMU_CC2 peri_clk_div 1, vendor
-		 * acpuclock-pxa988.c:1020): no clock given, the driver calibrates
-		 * it against jiffies.
+		 * every operating point (APMU_CC2 peri_clk_div 1, vendor
+		 * acpuclock-pxa988.c:1020), a child of the cpu clock, so the
+		 * driver follows each frequency change.
 		 */
 		twd: timer@d1dfe600 {
 			compatible = "arm,cortex-a9-twd-timer";
 			reg = <0xd1dfe600 0x20>;
 			interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(2) | IRQ_TYPE_EDGE_RISING)>;
+			clocks = <&soc_clocks PXA988_CLK_TWD>;
 		};
 
 		gic: interrupt-controller@d1dff000 {
@@ -96,8 +135,9 @@
 			reg = <0xd4050000 0x2000>,
 			      <0xd4282800 0x400>,
 			      <0xd4015000 0x1000>,
-			      <0xd403b000 0x1000>;
-			reg-names = "mpmu", "apmu", "apbc", "apbcp";
+			      <0xd403b000 0x1000>,
+			      <0xd4090000 0x200>;
+			reg-names = "mpmu", "apmu", "apbc", "apbcp", "apbspare";
 			#clock-cells = <1>;
 		};
 
