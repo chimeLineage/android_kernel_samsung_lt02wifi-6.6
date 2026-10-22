@@ -18,6 +18,10 @@
  * ISP bits, which nothing drives on this kernel yet; the lock covers its
  * read-modify-write.
  *
+ * The domain is not IRQ safe: the rail of the PXA988 DDR driver
+ * (drivers/devfreq/pxa988-ddr.c) raises the voltage from its power
+ * notifier before the island turns on, through the PMIC on I2C.
+ *
  * reg: APMU_GC, then the power block from APMU_PWR_CTRL (0xd8) to
  * APMU_PWR_STATUS (0xf0).
  */
@@ -106,7 +110,6 @@ static int pxa988_gc_power_probe(struct platform_device *pdev)
 	p->genpd.name = "gc";
 	p->genpd.power_on = pxa988_gc_power_on;
 	p->genpd.power_off = pxa988_gc_power_off;
-	p->genpd.flags = GENPD_FLAG_IRQ_SAFE;
 	ret = pm_genpd_init(&p->genpd, NULL, off);
 	if (ret)
 		return dev_err_probe(dev, ret, "pm_genpd_init failed\n");
