@@ -1,84 +1,365 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Marvell PXA988/PXA986 LPDDR2 frequency, as a devfreq device that follows
- * the cores (the passive governor with cpufreq as parent).
+ * Marvell PXA988/PXA986 LPDDR2 frequency, and the voltage of the rail the DDR
+ * shares with the cores and the GPU.
  *
- * The vendor 3.4 kernel scales the DDR by its own load counters
- * (devfreq-ddr); this one moves it with the cores instead: the interpolation
- * of the passive governor puts it at the bottom point with the cores at the
- * bottom and at the top with them near the top, and the power HAL's push of
- * the cores on a touch takes the DDR along. The frequency change itself is the
- * "ddr" clock of the PXA988 clock driver (drivers/clk/mmp/clk-of-pxa988.c).
- * With a "vdd" supply the OPP table carries the voltage each point needs on
- * the rail it shares with the cores and the GPU, and the OPP core raises it
- * before going up and lowers it after going down.
+ * The DDR is a devfreq device that follows the cores (the passive governor
+ * with cpufreq as parent): the vendor 3.4 kernel scales it by its own load
+ * counters, this one puts it at the bottom point with the cores at the bottom
+ * and at the top with them near the top, and the power HAL's push of the cores
+ * on a touch takes the DDR along. The change itself is the "ddr" clock of the
+ * PXA988 clock driver (drivers/clk/mmp/clk-of-pxa988.c).
+ *
+ * With a vdd supply this driver is also the rail, as the vendor's
+ * dvfs-pxa988.c: one voltage for the cores, the DDR and the GPU, the highest
+ * level any of them needs at its frequency (freqs_cmb_ax), each level in mV
+ * from the chip's fused profile (vm_millivolts_986ax_svc, the profile from
+ * fuse bits 240-255 as __init_read_droinfo() decodes them). It is the only
+ * consumer of the regulator, so no device can pull the voltage down before
+ * another has said what it needs: the cores through the cpufreq transition
+ * notifier (up before the change, down after), the DDR around its own change,
+ * the GPU through its power domain (up before the island turns on, down after
+ * it turns off). The hardware DVC is off on this bootloader (PMUM_DVCR 0), so
+ * the first BUCK1 level register, the one the regulator writes, is the
+ * voltage.
  */
 
 #include <linux/clk.h>
+#include <linux/cpufreq.h>
+#include <linux/delay.h>
 #include <linux/devfreq.h>
+#include <linux/io.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_opp.h>
+#include <linux/regulator/consumer.h>
+
+#define VL_NUM		4
+
+/* BUCK1 steps: volt_to_reg() (dvfs-pxa988.c:239) rounds the table's mV down to them */
+#define BUCK1_BASE_UV	600000
+#define BUCK1_STEP_UV	12500
+
+/* vm_millivolts_986ax_svc (dvfs-pxa988.c:174), by fused profile 0-8 */
+static const int pxa986ax_svc_mv[9][VL_NUM] = {
+	{1050, 1138, 1275, 1350},
+	{1050, 1100, 1100, 1200},
+	{1050, 1100, 1113, 1200},
+	{1050, 1100, 1138, 1213},
+	{1050, 1100, 1150, 1238},
+	{1050, 1100, 1175, 1263},
+	{1050, 1100, 1200, 1288},
+	{1050, 1138, 1225, 1313},
+	{1050, 1138, 1275, 1350},
+};
+
+/*
+ * freqs_cmb_ax (dvfs-pxa988.c:538): the highest frequency each level allows.
+ * The cores above the last entry (the 1248 MHz point) stay at the top level.
+ */
+static const unsigned long cpu_khz_max[VL_NUM] = {624000, 624000, 1066000, 1205000};
+static const unsigned long ddr_hz_max[VL_NUM] = {312000000, 312000000, 312000000, 533000000};
+static const unsigned long gpu_hz_max[VL_NUM] = {0, 416000000, 624000000, 624000000};
+
+/* fuse block (AXI + 0x1410): main fuse 95-64 at 0x08, block 0 bits 224-255 at 0x10 */
+#define FUSE_95_64		0x08
+#define FUSE_224_255		0x10
+#define APMU_GEU_CLK_ON		BIT(3)
+#define APMU_GEU_CLK_ENABLE	0x9
 
 struct pxa988_ddr {
 	struct devfreq_dev_profile profile;
 	struct devfreq_passive_data passive;
+	struct device *dev;
 	struct clk *clk;
+
+	/* the rail, with a vdd supply */
+	struct regulator *vdd;
+	int mv[VL_NUM];
+	struct mutex lock;	/* the three states and the regulator */
+	unsigned long cpu_khz;
+	unsigned long ddr_hz;
+	unsigned long gpu_hz;	/* 0 while the GPU island is off */
+	unsigned long gpu_rate;
+	int uv;			/* last voltage set */
+	struct notifier_block cpu_nb;
+	struct notifier_block gpu_nb;
+	struct device *gpu_dev;
 };
+
+static int pxa988_level(unsigned long v, const unsigned long *max, bool zero_any)
+{
+	int i;
+
+	if (!v && zero_any)
+		return 0;
+	for (i = 0; i < VL_NUM; i++)
+		if (v <= max[i])
+			return i;
+	return VL_NUM - 1;
+}
+
+/* called with the lock held */
+static int pxa988_rail_apply(struct pxa988_ddr *d)
+{
+	int lv = max3(pxa988_level(d->cpu_khz, cpu_khz_max, false),
+		      pxa988_level(d->ddr_hz, ddr_hz_max, false),
+		      pxa988_level(d->gpu_hz, gpu_hz_max, true));
+	int uv = BUCK1_BASE_UV + (d->mv[lv] * 1000 - BUCK1_BASE_UV) / BUCK1_STEP_UV * BUCK1_STEP_UV;
+	int ret;
+
+	if (uv == d->uv)
+		return 0;
+	ret = regulator_set_voltage(d->vdd, uv, d->mv[VL_NUM - 1] * 1000);
+	if (ret) {
+		dev_err(d->dev, "rail to %d uV (level %d; cpu %lu kHz, ddr %lu Hz, gpu %lu Hz) failed: %d\n",
+			uv, lv, d->cpu_khz, d->ddr_hz, d->gpu_hz, ret);
+		return ret;
+	}
+	dev_dbg(d->dev, "rail %d -> %d uV\n", d->uv, uv);
+	d->uv = uv;
+	return 0;
+}
+
+/* the new state of one consumer: up before the change, down after it */
+static int pxa988_rail_set(struct pxa988_ddr *d, unsigned long *state, unsigned long v)
+{
+	int ret;
+
+	mutex_lock(&d->lock);
+	*state = v;
+	ret = pxa988_rail_apply(d);
+	mutex_unlock(&d->lock);
+	return ret;
+}
+
+static int pxa988_rail_cpu(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct pxa988_ddr *d = container_of(nb, struct pxa988_ddr, cpu_nb);
+	struct cpufreq_freqs *f = data;
+
+	if ((event == CPUFREQ_PRECHANGE && f->new > f->old) ||
+	    (event == CPUFREQ_POSTCHANGE && f->new < f->old))
+		return notifier_from_errno(pxa988_rail_set(d, &d->cpu_khz, f->new));
+	return NOTIFY_OK;
+}
+
+static int pxa988_rail_gpu(struct notifier_block *nb, unsigned long action, void *data)
+{
+	struct pxa988_ddr *d = container_of(nb, struct pxa988_ddr, gpu_nb);
+
+	if (action == GENPD_NOTIFY_PRE_ON)
+		return notifier_from_errno(pxa988_rail_set(d, &d->gpu_hz, d->gpu_rate));
+	if (action == GENPD_NOTIFY_OFF)
+		return notifier_from_errno(pxa988_rail_set(d, &d->gpu_hz, 0));
+	return NOTIFY_OK;
+}
 
 static int pxa988_ddr_target(struct device *dev, unsigned long *freq, u32 flags)
 {
+	struct pxa988_ddr *d = dev_get_drvdata(dev);
 	struct dev_pm_opp *opp;
+	unsigned long old;
+	int ret;
 
 	opp = devfreq_recommended_opp(dev, freq, flags);
 	if (IS_ERR(opp))
 		return PTR_ERR(opp);
 	dev_pm_opp_put(opp);
-	return dev_pm_opp_set_rate(dev, *freq);
+	if (!d->vdd)
+		return dev_pm_opp_set_rate(dev, *freq);
+
+	old = clk_get_rate(d->clk);
+	if (*freq > old) {
+		ret = pxa988_rail_set(d, &d->ddr_hz, *freq);
+		if (ret)
+			return ret;
+	}
+	ret = dev_pm_opp_set_rate(dev, *freq);
+	if (ret) {
+		pxa988_rail_set(d, &d->ddr_hz, clk_get_rate(d->clk));
+		return ret;
+	}
+	if (*freq < old)
+		ret = pxa988_rail_set(d, &d->ddr_hz, *freq);
+	return ret;
 }
 
 static int pxa988_ddr_get_cur_freq(struct device *dev, unsigned long *freq)
 {
-	struct pxa988_ddr *ddr = dev_get_drvdata(dev);
+	struct pxa988_ddr *d = dev_get_drvdata(dev);
 
-	*freq = clk_get_rate(ddr->clk);
+	*freq = clk_get_rate(d->clk);
 	return 0;
+}
+
+/* convert_FusesToProfile() (acpuclock-pxa988.c:2206): n pairs of ones is profile n */
+static int pxa988_fused_profile(u32 fuses)
+{
+	u32 ones = 3;
+	int i, profile = 0;
+
+	for (i = 0; i < 9; i++) {
+		ones |= 3 << (i * 2);
+		if (ones == fuses)
+			profile = i + 1;
+	}
+	return profile;
+}
+
+static int pxa988_rail_init(struct pxa988_ddr *d, struct platform_device *pdev)
+{
+	struct device *dev = d->dev;
+	struct cpufreq_policy *policy;
+	struct device_node *np;
+	struct platform_device *gpu;
+	void __iomem *fuse, *geu;
+	struct clk *gpu_clk;
+	u32 f95_64, f224_255, g;
+	int profile, svc, ret, i;
+
+	/* the cores' frequency has to be known before any voltage is set */
+	policy = cpufreq_cpu_get(0);
+	if (!policy)
+		return -EPROBE_DEFER;
+	cpufreq_cpu_put(policy);
+
+	fuse = devm_platform_ioremap_resource(pdev, 1);
+	if (IS_ERR(fuse))
+		return dev_err_probe(dev, PTR_ERR(fuse), "no fuse block\n");
+	geu = devm_platform_ioremap_resource(pdev, 2);
+	if (IS_ERR(geu))
+		return dev_err_probe(dev, PTR_ERR(geu), "no APMU_GEU\n");
+
+	/* __init_read_droinfo(): the fuses read with the GEU clock on */
+	g = readl(geu);
+	if (!(g & APMU_GEU_CLK_ON)) {
+		writel(g | APMU_GEU_CLK_ENABLE, geu);
+		udelay(10);
+	}
+	f95_64 = readl(fuse + FUSE_95_64);
+	f224_255 = readl(fuse + FUSE_224_255);
+	writel(g, geu);
+	svc = ((f224_255 >> 14) & 3) == 3;
+	profile = pxa988_fused_profile(f224_255 >> 16);
+	if (!svc)
+		return dev_err_probe(dev, -EINVAL,
+				     "fuses 0x%08x: not an SVC part, no voltage table for it\n", f224_255);
+	for (i = 0; i < VL_NUM; i++)
+		d->mv[i] = pxa986ax_svc_mv[profile][i];
+
+	/* the GPU: its core clock picks its level, its power domain says when */
+	np = of_parse_phandle(dev->of_node, "marvell,gpu", 0);
+	if (!np)
+		return dev_err_probe(dev, -EINVAL, "no marvell,gpu\n");
+	gpu = of_find_device_by_node(np);
+	gpu_clk = of_clk_get_by_name(np, "core");
+	of_node_put(np);
+	if (!gpu)
+		return -EPROBE_DEFER;
+	d->gpu_dev = &gpu->dev;
+	if (IS_ERR(gpu_clk)) {
+		put_device(d->gpu_dev);
+		return dev_err_probe(dev, PTR_ERR(gpu_clk), "no GPU core clock\n");
+	}
+	d->gpu_rate = clk_get_rate(gpu_clk);
+	clk_put(gpu_clk);
+
+	/*
+	 * The notifiers first, then the state: a change that lands in between
+	 * has already put its value, and the higher of the two is kept, so a
+	 * race can only leave the rail above what is needed until the next
+	 * change. The GPU counts as on until its island says off.
+	 */
+	mutex_lock(&d->lock);
+	d->gpu_hz = d->gpu_rate;
+	d->uv = regulator_get_voltage(d->vdd);
+	mutex_unlock(&d->lock);
+	d->gpu_nb.notifier_call = pxa988_rail_gpu;
+	ret = dev_pm_genpd_add_notifier(d->gpu_dev, &d->gpu_nb);
+	if (ret) {
+		put_device(d->gpu_dev);
+		/* the GPU is not in its domain until etnaviv probes it */
+		return ret == -ENODEV ? -EPROBE_DEFER : dev_err_probe(dev, ret, "no GPU power notifier\n");
+	}
+	d->cpu_nb.notifier_call = pxa988_rail_cpu;
+	ret = cpufreq_register_notifier(&d->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
+	if (ret)
+		goto err_gpu;
+
+	mutex_lock(&d->lock);
+	d->cpu_khz = max(d->cpu_khz, (unsigned long)cpufreq_quick_get(0));
+	d->ddr_hz = clk_get_rate(d->clk);
+	ret = pxa988_rail_apply(d);
+	mutex_unlock(&d->lock);
+	if (ret)
+		goto err_cpu;
+	dev_info(dev, "rail: fused profile %d (fuses 0x%08x 0x%08x), %d/%d/%d/%d mV, now %d uV\n",
+		 profile, f95_64, f224_255, d->mv[0], d->mv[1], d->mv[2], d->mv[3], d->uv);
+	return 0;
+
+err_cpu:
+	cpufreq_unregister_notifier(&d->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
+err_gpu:
+	dev_pm_genpd_remove_notifier(d->gpu_dev);
+	put_device(d->gpu_dev);
+	return ret;
+}
+
+static void pxa988_rail_exit(void *data)
+{
+	struct pxa988_ddr *d = data;
+
+	cpufreq_unregister_notifier(&d->cpu_nb, CPUFREQ_TRANSITION_NOTIFIER);
+	dev_pm_genpd_remove_notifier(d->gpu_dev);
+	put_device(d->gpu_dev);
 }
 
 static int pxa988_ddr_probe(struct platform_device *pdev)
 {
-	static const char * const supplies[] = { "vdd", NULL };
 	struct device *dev = &pdev->dev;
-	struct pxa988_ddr *ddr;
+	struct pxa988_ddr *d;
 	struct devfreq *df;
 	int ret;
 
-	ddr = devm_kzalloc(dev, sizeof(*ddr), GFP_KERNEL);
-	if (!ddr)
+	d = devm_kzalloc(dev, sizeof(*d), GFP_KERNEL);
+	if (!d)
 		return -ENOMEM;
-	ddr->clk = devm_clk_get(dev, NULL);
-	if (IS_ERR(ddr->clk))
-		return dev_err_probe(dev, PTR_ERR(ddr->clk), "no clock\n");
-	platform_set_drvdata(pdev, ddr);
+	d->dev = dev;
+	mutex_init(&d->lock);
+	d->clk = devm_clk_get(dev, NULL);
+	if (IS_ERR(d->clk))
+		return dev_err_probe(dev, PTR_ERR(d->clk), "no clock\n");
+	platform_set_drvdata(pdev, d);
 
-	if (of_property_present(dev->of_node, "vdd-supply")) {
-		ret = devm_pm_opp_set_regulators(dev, supplies);
-		if (ret)
-			return dev_err_probe(dev, ret, "no vdd supply\n");
-	}
 	ret = devm_pm_opp_of_add_table(dev);
 	if (ret)
 		return dev_err_probe(dev, ret, "no OPP table\n");
 
-	ddr->profile.target = pxa988_ddr_target;
-	ddr->profile.get_cur_freq = pxa988_ddr_get_cur_freq;
-	ddr->profile.initial_freq = clk_get_rate(ddr->clk);
-	ddr->passive.parent_type = CPUFREQ_PARENT_DEV;
-	df = devm_devfreq_add_device(dev, &ddr->profile, DEVFREQ_GOV_PASSIVE, &ddr->passive);
+	if (of_property_present(dev->of_node, "vdd-supply")) {
+		d->vdd = devm_regulator_get(dev, "vdd");
+		if (IS_ERR(d->vdd))
+			return dev_err_probe(dev, PTR_ERR(d->vdd), "no vdd supply\n");
+		ret = pxa988_rail_init(d, pdev);
+		if (ret)
+			return ret;
+		ret = devm_add_action_or_reset(dev, pxa988_rail_exit, d);
+		if (ret)
+			return ret;
+	}
+
+	d->profile.target = pxa988_ddr_target;
+	d->profile.get_cur_freq = pxa988_ddr_get_cur_freq;
+	d->profile.initial_freq = clk_get_rate(d->clk);
+	d->passive.parent_type = CPUFREQ_PARENT_DEV;
+	df = devm_devfreq_add_device(dev, &d->profile, DEVFREQ_GOV_PASSIVE, &d->passive);
 	if (IS_ERR(df))
 		return dev_err_probe(dev, PTR_ERR(df), "no devfreq device\n");
-	dev_info(dev, "DDR at %lu MHz, following the cores\n", ddr->profile.initial_freq / 1000000);
+	dev_info(dev, "DDR at %lu MHz, following the cores\n", d->profile.initial_freq / 1000000);
 	return 0;
 }
 
@@ -97,5 +378,5 @@ static struct platform_driver pxa988_ddr_driver = {
 };
 module_platform_driver(pxa988_ddr_driver);
 
-MODULE_DESCRIPTION("Marvell PXA988 DDR frequency");
+MODULE_DESCRIPTION("Marvell PXA988 DDR frequency and rail voltage");
 MODULE_LICENSE("GPL");

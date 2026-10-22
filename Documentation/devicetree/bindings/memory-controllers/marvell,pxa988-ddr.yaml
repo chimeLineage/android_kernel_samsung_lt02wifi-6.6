@@ -12,14 +12,19 @@ maintainers:
 description:
   The LPDDR2 controller of the PXA988 and PXA986 as the device whose
   frequency the operating points set, with the timing tables the bootloader
-  programs in the controller.
+  programs in the controller. With a vdd supply it also sets the voltage of
+  the rail it shares with the cores and the GPU, from the chip's fused
+  profile.
 
 properties:
   compatible:
     const: marvell,pxa988-ddr
 
   reg:
-    maxItems: 1
+    items:
+      - description: the DDR controller
+      - description: the fuse block (AXI + 0x1410), for the voltage profile
+      - description: APMU_GEU, the clock the fuses are read with
 
   clocks:
     maxItems: 1
@@ -29,11 +34,17 @@ properties:
   vdd-supply:
     description: the rail the DDR shares with the cores and the GPU
 
+  marvell,gpu:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: the GPU on the same rail, whose power domain and core clock
+      set its share of the voltage
+
 required:
   - compatible
   - reg
   - clocks
   - operating-points-v2
+  - marvell,gpu
 
 additionalProperties: false
 
@@ -43,7 +54,10 @@ examples:
 
     memory-controller@c0100000 {
         compatible = "marvell,pxa988-ddr";
-        reg = <0xc0100000 0x10000>;
+        reg = <0xc0100000 0x10000>,
+              <0xd4201410 0x14>,
+              <0xd4282868 0x4>;
         clocks = <&soc_clocks PXA988_CLK_DDR>;
         operating-points-v2 = <&ddr_opp_table>;
+        marvell,gpu = <&gpu>;
     };
