@@ -33,6 +33,16 @@
 		i2c1 = &i2c1;
 		i2c2 = &pwr_i2c;
 		i2c6 = &i2c_fuelgauge;
+		/*
+		 * The eMMC as mmc0: the 6.6 names mmcblk after the host index, and the
+		 * 17.1 system fstab mounts /data, /cache and /efs as mmcblk0pN, the
+		 * name the 3.4 gives too. Without aliases the index follows the probe
+		 * order, and with the Wi-Fi's SDH2 probing first the eMMC became
+		 * mmcblk1 and /data did not mount (23/10)
+		 */
+		mmc0 = &mmc3;
+		mmc1 = &mmc1;
+		mmc2 = &mmc2;
 	};
 
 	chosen {
