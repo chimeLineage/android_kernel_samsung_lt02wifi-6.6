@@ -1432,6 +1432,7 @@ mwifiex_dump_station_info(struct mwifiex_private *priv,
 			  struct mwifiex_sta_node *node,
 			  struct station_info *sinfo)
 {
+	struct mwifiex_ds_get_stats stats;
 	u32 rate;
 
 	sinfo->filled = BIT_ULL(NL80211_STA_INFO_RX_BYTES) | BIT_ULL(NL80211_STA_INFO_TX_BYTES) |
@@ -1494,6 +1495,18 @@ mwifiex_dump_station_info(struct mwifiex_private *priv,
 	sinfo->signal = priv->bcn_rssi_avg;
 	/* bit rate is in 500 kb/s units. Convert it to 100kb/s units */
 	sinfo->txrate.legacy = rate * 5;
+
+	/*
+	 * Transmit failures and retries from the firmware's 802.11 counters.
+	 * Android's wificond drops the whole station info, signal included,
+	 * when NL80211_STA_INFO_TX_FAILED is missing.
+	 */
+	if (!mwifiex_get_stats_info(priv, &stats)) {
+		sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_FAILED) |
+				 BIT_ULL(NL80211_STA_INFO_TX_RETRIES);
+		sinfo->tx_failed = stats.failed;
+		sinfo->tx_retries = stats.retry;
+	}
 
 	sinfo->filled |= BIT(NL80211_STA_INFO_RX_BITRATE);
 	mwifiex_parse_htinfo(priv, priv->rxpd_rate, priv->rxpd_htinfo,
