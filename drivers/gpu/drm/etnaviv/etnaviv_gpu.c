@@ -1958,7 +1958,16 @@ static int etnaviv_gpu_rpm_resume(struct device *dev)
 	return 0;
 }
 
+/*
+ * System sleep goes through the runtime PM callbacks, as lima does: without
+ * them a GPU still running a job was left as it was, and the power domain
+ * switched its island off in the noirq phase all the same, so the job and the
+ * hardware state were gone on resume and the reset after the hang check timed
+ * out ("FE not idle, 3D not idle, 2D not idle"). A job still on the hardware
+ * makes the runtime suspend return -EBUSY, and that aborts the system suspend.
+ */
 static const struct dev_pm_ops etnaviv_gpu_pm_ops = {
+	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	RUNTIME_PM_OPS(etnaviv_gpu_rpm_suspend, etnaviv_gpu_rpm_resume, NULL)
 };
 
