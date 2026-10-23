@@ -82,6 +82,13 @@ if [ -z "$INIT" ] && [ "$END" -gt "$INITRD_PHYS" ]; then
     printf 'kernel ends at 0x%08x, past the ramdisk the Sbl leaves at 0x%08x\n' "$END" "$INITRD_PHYS"
     exit 1
 fi
+# The decompressor copies the zImage past the decompressed kernel before it runs, and that copy has to end
+# below the ramdisk too (lt02/tools/reloc_budget.py)
+RELOC=
+if [ -z "$INIT" ]; then
+    RELOC=$(python3 -I "$K/lt02/tools/reloc_budget.py" "$OUT/arch/arm/boot/Image" "$Z" "$D") \
+        || { echo "the zImage relocation passes the ramdisk at 0x01100000: $RELOC"; exit 1; }
+fi
 
 mkdir -p "$ENTREGA"
 cp "$Z" "$ENTREGA/zImage"
@@ -101,6 +108,7 @@ fi
     else
         printf 'kernel image ends at 0x%08x, below the Sbl ramdisk at 0x%08x; /init from the boot.img ramdisk\n' \
             "$END" "$INITRD_PHYS"
+        echo "zImage relocation: $RELOC (lt02/tools/reloc_budget.py)"
     fi
     echo "clang: $(clang --version | head -1)"
 } > "$ENTREGA/LEIA.txt"
