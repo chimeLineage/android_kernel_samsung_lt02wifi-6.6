@@ -253,6 +253,21 @@
 			st,capacity-derating = <0 0 0 10 20 50 80>;
 		};
 	};
+
+	/*
+	 * The SD8787 power sequence of the vendor's sd8x_rfkill
+	 * (drivers/misc/sd8x_rfkill.c:85-115 on 3.4): with v_wib_3v3 up,
+	 * WIB_PDn (GPIO123, the CLK_REQ pad) high, then WIB_RESETn (GPIO34) low
+	 * for 1 ms and high. Both held low until the host powers the card.
+	 */
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpio 123 GPIO_ACTIVE_LOW>,
+			      <&gpio 34 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_pwr_pins>;
+	};
 };
 
 /*
@@ -272,6 +287,28 @@
 	no-sdio;
 	no-1-8-v;
 	mrvl,clk-delay-cycles = <0xf>;
+	status = "okay";
+};
+
+/*
+ * The Marvell SD8787 Wi-Fi on SDH2, as the vendor's pxa988_sdh_platdata_mmc2
+ * (board-lt02.c:2093): 4 bit SDIO, card detect by the driver, the card kept
+ * powered in suspend (MMC_PM_KEEP_POWER). LDO9 at 3.3 V is its v_wib_3v3
+ * (emeidkb_8787_set_power(), board-lt02.c:1905). mwifiex_sdio drives it with
+ * the linux-firmware sd8787_uapsta.bin built into the kernel (lt02/build.sh).
+ */
+&mmc2 {
+	bus-width = <4>;
+	non-removable;
+	no-sd;
+	no-mmc;
+	no-1-8-v;
+	cap-sd-highspeed;
+	keep-power-in-suspend;
+	vmmc-supply = <&ldo9>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&mmc2_pins>;
 	status = "okay";
 };
 
@@ -309,6 +346,21 @@
 	/* the same pads as GPIOs (AF0), for the bus recovery */
 	i2c1_gpio_pins: i2c1-gpio-pins {
 		pinctrl-single,pins = <0x208 0x12c8 0x20c 0x12c8>;
+	};
+
+	/*
+	 * SDH2, the Wi-Fi: GPIO37-42 in AF1 (MMC2_DATA3..0, CMD, CLK), and the
+	 * card's power pins as GPIOs with no pull, MFPR values read on 3.4 with
+	 * the Wi-Fi up (23/10)
+	 */
+	mmc2_pins: mmc2-pins {
+		pinctrl-single,pins = <0x170 0x1041 0x174 0x1041 0x178 0x1041
+				       0x17c 0x1041 0x180 0x1041 0x184 0x1041>;
+	};
+
+	/* WIB_PDn on CLK_REQ as GPIO123 (AF1) and WIB_RESETn on GPIO34 (AF0) */
+	wifi_pwr_pins: wifi-pwr-pins {
+		pinctrl-single,pins = <0x0cc 0x9041 0x164 0x9040>;
 	};
 };
 
@@ -459,6 +511,18 @@
 					regulator-settling-time-up-us = <10>;
 					regulator-always-on;
 					regulator-boot-on;
+				};
+
+				/*
+				 * v_wib_3v3, the SD8787 (lt02/HARDWARE.md). The vendor
+				 * writes 0xff to its register so it stays at 3.3 V in
+				 * the PMIC's sleep mode too ("WIFI may power on in sleep
+				 * mode", board-lt02.c:509).
+				 */
+				ldo9: ldo9 {
+					regulator-name = "v_wib_3v3";
+					regulator-min-microvolt = <3300000>;
+					regulator-max-microvolt = <3300000>;
 				};
 			};
 		};

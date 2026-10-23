@@ -12,6 +12,8 @@
 # env:   OUT      build dir   (default ../kernel-6.6-out/<stage>)
 #        ENTREGA  output dir  (default ~/Arquivo/Android/lt02wifi/boot66/<stage>-<commit>)
 #        CLANG_DIR            (default the lineage-24 tree's clang-r547379)
+#        FIRMWARE the CONFIG_EXTRA_FIRMWARE files of the fragment, by their names
+#                 (default ~/Arquivo/Android/lt02wifi/firmware/linux-firmware)
 set -euo pipefail
 K=$(cd "$(dirname "$0")/.." && pwd)
 STAGE=${1:-m1}
@@ -31,6 +33,13 @@ git -C "$K" diff --quiet HEAD -- || REV=$REV-dirty
 OUT=${OUT:-$(cd "$K/.." && pwd)/kernel-6.6-out/$STAGE}
 ENTREGA=${ENTREGA:-$HOME/Arquivo/Android/lt02wifi/boot66/$STAGE-$REV}
 CLANG_DIR=${CLANG_DIR:-$HOME/BuildDir/lineage-24/prebuilts/clang/host/linux-x86/clang-r547379/bin}
+FIRMWARE=${FIRMWARE:-$HOME/Arquivo/Android/lt02wifi/firmware/linux-firmware}
+# The firmware a fragment builds in (CONFIG_EXTRA_FIRMWARE) comes from FIRMWARE, outside the
+# tree: every file has to be there before the build starts
+FW_LIST=$(sed -n 's/^CONFIG_EXTRA_FIRMWARE="\(.*\)"$/\1/p' "$FRAG")
+for f in $FW_LIST; do
+    [ -f "$FIRMWARE/$f" ] || { echo "firmware $f not found in $FIRMWARE"; exit 2; }
+done
 [ -x "$CLANG_DIR/clang" ] || { echo "clang not found: $CLANG_DIR"; exit 2; }
 export PATH=$CLANG_DIR:$PATH
 M=(make -C "$K" O="$OUT" ARCH=arm LLVM=1 -j"$(nproc)")
@@ -67,10 +76,17 @@ else
     printf 'CONFIG_INITRAMFS_SOURCE=""\n' > "$OUT/lt02/initramfs.config"
 fi
 
+if [ -n "$FW_LIST" ]; then
+    printf 'CONFIG_EXTRA_FIRMWARE_DIR="%s"\n' "$FIRMWARE" > "$OUT/lt02/firmware.config"
+else
+    : > "$OUT/lt02/firmware.config"
+fi
+
 "${M[@]}" allnoconfig
-"$K/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$FRAG" "$OUT/lt02/initramfs.config"
+"$K/scripts/kconfig/merge_config.sh" -m -O "$OUT" "$OUT/.config" "$FRAG" "$OUT/lt02/initramfs.config" \
+    "$OUT/lt02/firmware.config"
 "${M[@]}" olddefconfig
-python3 "$K/lt02/check-config.py" "$OUT/.config" "$FRAG" "$OUT/lt02/initramfs.config"
+python3 "$K/lt02/check-config.py" "$OUT/.config" "$FRAG" "$OUT/lt02/initramfs.config" "$OUT/lt02/firmware.config"
 "${M[@]}" zImage dtbs
 
 Z=$OUT/arch/arm/boot/zImage
@@ -111,6 +127,9 @@ fi
         echo "zImage relocation: $RELOC (lt02/tools/reloc_budget.py)"
     fi
     echo "clang: $(clang --version | head -1)"
+    for f in $FW_LIST; do
+        echo "firmware built in: $f $(sha256sum "$FIRMWARE/$f" | cut -c1-12) (from $FIRMWARE)"
+    done
 } > "$ENTREGA/LEIA.txt"
 cat "$ENTREGA/LEIA.txt"
 echo "artifacts in $ENTREGA"
