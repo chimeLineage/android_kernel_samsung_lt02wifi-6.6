@@ -2350,8 +2350,17 @@ int mwifiex_sta_init_cmd(struct mwifiex_private *priv, u8 first_sta, bool init)
 				return -1;
 		}
 
-		mwifiex_send_cmd(priv, HostCmd_CMD_CHAN_REGION_CFG,
-				 HostCmd_ACT_GEN_GET, 0, NULL, true);
+		/*
+		 * The firmware's own regulatory domain came with the v15
+		 * firmware API. The SD8787 firmware (14.66.35.p47, and
+		 * 14.68.35.p66 from linux-firmware) rejects the command with
+		 * result 2, and a command that fails while the firmware
+		 * initializes ends the initialization early in
+		 * mwifiex_process_cmdresp().
+		 */
+		if (adapter->fw_api_ver >= MWIFIEX_FW_V15)
+			mwifiex_send_cmd(priv, HostCmd_CMD_CHAN_REGION_CFG,
+					 HostCmd_ACT_GEN_GET, 0, NULL, true);
 	}
 
 	/* get tx rate */
