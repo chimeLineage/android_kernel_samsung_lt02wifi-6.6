@@ -273,8 +273,13 @@
 /*
  * The eMMC, a Samsung M8G1WA (manfid 0x15, 7.28 GiB, read from TWRP) on SDH3,
  * as the vendor's pxa988_sdh_platdata_mmc3 (board-lt02.c:2104): 8 bit,
- * permanent, clock delay 0xF. The vendor adds 1.8 V DDR; this stays at high
- * speed SDR until the bring-up has proved the host. The 6.6 quirk table has no
+ * permanent, clock delay 0xF, and DDR at 52 MHz: with the vendor's
+ * MMC_CAP_1_8V_DDR the 3.4 core turns DDR52 on without touching VCCQ
+ * (drivers/mmc/core/mmc.c:1200 there), so the card ran DDR52 with 3.3 V I/O,
+ * which is mmc-ddr-3_3v here (EXT_CSD DEVICE_TYPE 0x07: DDR52 at 1.8 or 3 V).
+ * High speed SDR read 45 MB/s, the bus limit of
+ * 52 MB/s, and the zygote spent its first 5 s of every boot waiting on the
+ * eMMC (bootchart, 24/10). The 6.6 quirk table has no
  * entry for this chip and marks the M8G2FA, a sibling, as breaking on secure
  * erase and trim; the vendor 3.4 lists the M8G1WA only as a TLC moviNAND that
  * wants a sync for speed (MMC_QUIRK_MOVINAND_TLC, block.c:1956). Nothing
@@ -286,6 +291,7 @@
 	no-sd;
 	no-sdio;
 	no-1-8-v;
+	mmc-ddr-3_3v;
 	mrvl,clk-delay-cycles = <0xf>;
 	status = "okay";
 };
