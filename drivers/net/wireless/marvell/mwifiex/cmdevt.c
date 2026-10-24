@@ -831,6 +831,9 @@ int mwifiex_process_cmdresp(struct mwifiex_adapter *adapter)
 		mwifiex_dbg(adapter, ERROR,
 			    "cmdresp error: cmd=0x%x cmd_resp=0x%x\n",
 			    adapter->curr_cmd->cmd_no, cmdresp_no);
+		print_hex_dump(KERN_ERR, "cmdresp: ", DUMP_PREFIX_OFFSET, 16, 1,
+			       resp, min_t(u32, adapter->curr_cmd->resp_skb->len, 64),
+			       false);
 		return -1;
 	}
 	/* Now we got response from FW, cancel the command timer */
