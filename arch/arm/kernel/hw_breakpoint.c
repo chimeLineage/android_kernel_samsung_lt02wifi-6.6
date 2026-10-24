@@ -19,6 +19,7 @@
 #include <linux/smp.h>
 #include <linux/cpu_pm.h>
 #include <linux/coresight.h>
+#include <linux/of.h>
 
 #include <asm/cacheflush.h>
 #include <asm/cputype.h>
@@ -1160,6 +1161,17 @@ static int __init arch_hw_breakpoint_init(void)
 	*/
 	if (read_cpuid_part() == ARM_CPU_PART_SCORPION) {
 		pr_info("Scorpion CPU detected. Hardware breakpoints and watchpoints disabled\n");
+		return 0;
+	}
+
+	/*
+	 * The Cortex-A9 cores of the Marvell PXA988 take an undefined
+	 * instruction on these accesses at boot as well (SM-T210, an Oops in
+	 * this initcall that kills init before any console comes up), and the
+	 * vendor kernel never enabled them.
+	 */
+	if (of_machine_is_compatible("marvell,pxa988")) {
+		pr_info("PXA988 detected. Hardware breakpoints and watchpoints disabled\n");
 		return 0;
 	}
 
