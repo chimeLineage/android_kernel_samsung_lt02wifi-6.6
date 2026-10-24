@@ -2516,6 +2516,32 @@ static int mwifiex_register_dev(struct mwifiex_adapter *adapter)
 }
 
 /*
+ * This function puts the multi-port state where a firmware that has just
+ * started expects it: no port pending, the first read and write data ports
+ * and empty aggregation buffers.
+ *
+ * It runs at probe and again when a card reset brings the function back up.
+ * The restarted firmware fills the first data port; a driver still waiting on
+ * the port it had reached before the reset never reads it, the firmware stops
+ * uploading and the next command times out.
+ */
+static void mwifiex_init_sdio_mp_state(struct mwifiex_adapter *adapter)
+{
+	struct sdio_mmc_card *card = adapter->card;
+	const struct mwifiex_sdio_card_reg *reg = card->reg;
+
+	card->mp_rd_bitmap = 0;
+	card->mp_wr_bitmap = 0;
+	card->curr_rd_port = reg->start_rd_port;
+	card->curr_wr_port = reg->start_wr_port;
+
+	card->mp_data_port_mask = reg->data_port_mask;
+
+	MP_TX_AGGR_BUF_RESET(card);
+	MP_RX_AGGR_BUF_RESET(card);
+}
+
+/*
  * This function initializes the SDIO driver.
  *
  * The following initializations steps are followed -
@@ -2548,23 +2574,10 @@ static int mwifiex_init_sdio(struct mwifiex_adapter *adapter)
 		return -EIO;
 
 	/* Initialize SDIO variables in card */
-	card->mp_rd_bitmap = 0;
-	card->mp_wr_bitmap = 0;
-	card->curr_rd_port = reg->start_rd_port;
-	card->curr_wr_port = reg->start_wr_port;
-
-	card->mp_data_port_mask = reg->data_port_mask;
-
-	card->mpa_tx.buf_len = 0;
-	card->mpa_tx.pkt_cnt = 0;
-	card->mpa_tx.start_port = 0;
+	mwifiex_init_sdio_mp_state(adapter);
 
 	card->mpa_tx.enabled = 1;
 	card->mpa_tx.pkt_aggr_limit = card->mp_agg_pkt_limit;
-
-	card->mpa_rx.buf_len = 0;
-	card->mpa_rx.pkt_cnt = 0;
-	card->mpa_rx.start_port = 0;
 
 	card->mpa_rx.enabled = 1;
 	card->mpa_rx.pkt_aggr_limit = card->mp_agg_pkt_limit;
@@ -3163,6 +3176,8 @@ static void mwifiex_sdio_up_dev(struct mwifiex_adapter *adapter)
 
 	if (mwifiex_init_sdio_ioport(adapter))
 		dev_err(&card->func->dev, "error enabling SDIO port\n");
+
+	mwifiex_init_sdio_mp_state(adapter);
 }
 
 static struct mwifiex_if_ops sdio_ops = {
