@@ -23,6 +23,9 @@ cat > "$T/t" <<'FIM'
 FIM
 out=$(python3 -I "$R" "$T/t")
 confere "span and GPU-on time" "$(echo "$out" | sed -n 1p)" "span_s=6.00 events=8 gpu_on_s=3.00"
+confere "whole-span share per voltage" "$(echo "$out" | grep '^rail_at_uv' | paste -sd' ')" \
+    "rail_at_uv 1050000 33.3% rail_at_uv 1137500 33.3% rail_at_uv 1312500 33.3%"
+confere "rail changes (vcc_main only)" "$(echo "$out" | grep '^rail_changes')" "rail_changes=2"
 confere "GPU-on share per rate" "$(echo "$out" | grep '^gpu_on_at_hz' | paste -sd' ')" \
     "gpu_on_at_hz 416000000 66.7% gpu_on_at_hz 624000000 33.3%"
 confere "GPU-on share per voltage (ldo9 ignored)" "$(echo "$out" | grep '^gpu_on_at_uv' | paste -sd' ')" \

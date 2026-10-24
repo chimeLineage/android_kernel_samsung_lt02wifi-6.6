@@ -9,8 +9,9 @@ events gives the state at the start; without it the trace is refused, since an u
 attributed to some state.
 
 usage: rail_trace.py <trace.txt>
-Prints key=value lines: the span, the GPU-on time, then for the GPU-on time the share at each GPU rate
-and at each rail voltage, and the time-weighted rail voltage overall and with the GPU on.
+Prints key=value lines: the span, the GPU-on time, the share of the whole span at each rail voltage and
+the number of rail changes (each one a write on the power I2C), then for the GPU-on time the share at each
+GPU rate and at each rail voltage, and the time-weighted rail voltage overall and with the GPU on.
 Exit 2 with a usage error or a trace without the start marker or without events.
 """
 import re
@@ -27,6 +28,8 @@ def parse(text):
     gpu_on_time = 0.0
     by_rate = {}
     by_uv_on = {}
+    by_uv = {}
+    rail_changes = 0
     uv_area = 0.0
     uv_area_on = 0.0
     events = 0
@@ -45,6 +48,7 @@ def parse(text):
         dt = t - t_prev
         span += dt
         uv_area += dt * state['uv']
+        by_uv[state['uv']] = by_uv.get(state['uv'], 0.0) + dt
         if state['on']:
             gpu_on_time += dt
             by_rate[state['hz']] = by_rate.get(state['hz'], 0.0) + dt
@@ -63,6 +67,7 @@ def parse(text):
             r = re.match(r'name=(\S+), val=(\d+)', args.strip())
             if r and r.group(1) == 'vcc_main':
                 state['uv'] = int(r.group(2))
+                rail_changes += 1
         elif name == 'cpu_frequency':
             r = re.match(r'state=(\d+) cpu_id=0', args.strip())
             if r:
@@ -73,6 +78,7 @@ def parse(text):
     if state is None or not events or span <= 0:
         return None
     return {'span': span, 'gpu_on': gpu_on_time, 'by_rate': by_rate, 'by_uv_on': by_uv_on,
+            'by_uv': by_uv, 'rail_changes': rail_changes,
             'uv_avg': uv_area / span, 'uv_avg_on': uv_area_on / gpu_on_time if gpu_on_time else 0.0,
             'events': events}
 
@@ -87,6 +93,9 @@ def main():
         print(f'{sys.argv[1]}: no start marker or no events', file=sys.stderr)
         return 2
     print(f"span_s={r['span']:.2f} events={r['events']} gpu_on_s={r['gpu_on']:.2f}")
+    for uv, t in sorted(r['by_uv'].items()):
+        print(f"rail_at_uv {uv} {100 * t / r['span']:.1f}%")
+    print(f"rail_changes={r['rail_changes']}")
     for hz, t in sorted(r['by_rate'].items()):
         print(f"gpu_on_at_hz {hz} {100 * t / r['gpu_on']:.1f}%")
     for uv, t in sorted(r['by_uv_on'].items()):
