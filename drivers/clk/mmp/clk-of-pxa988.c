@@ -469,6 +469,9 @@ static void __init pxa988_gc_clk_init(struct pxa988_clk_unit *pxa_unit)
 			pr_err("pxa988-clk: failed to register %s\n", gc_clks[i].mix_name);
 			continue;
 		}
+		/* the core's mix too: where a ceiling on the rate the GPU asks for has to go */
+		if (gc_clks[i].id == PXA988_CLK_GC)
+			mmp_clk_add(&pxa_unit->unit, PXA988_CLK_GC_MIX, clk);
 		clk = mmp_clk_register_gate(NULL, gc_clks[i].name, gc_clks[i].mix_name,
 					    CLK_SET_RATE_PARENT, reg, gc_clks[i].enable,
 					    gc_clks[i].enable, 0, 0, &gc_lock);
@@ -1262,7 +1265,7 @@ static void __init pxa988_clk_init(struct device_node *np)
 	pxa988_cpu_clk_init(pxa_unit);
 	pxa988_ddr_clk_init(pxa_unit);
 
-	/* 28 when every clock with an ID registered (lt02/CLOCKS.md) */
+	/* 29 when every clock with an ID registered (lt02/CLOCKS.md) */
 	for (i = 0, n = 0; i < NR_CLKS; i++)
 		if (pxa_unit->unit.clk_table[i])
 			n++;

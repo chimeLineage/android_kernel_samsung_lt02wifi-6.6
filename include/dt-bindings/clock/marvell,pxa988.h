@@ -38,6 +38,7 @@
 #define PXA988_CLK_USB			44
 #define PXA988_CLK_GC			45	/* GPU core (fclk) */
 #define PXA988_CLK_GC_BUS		46	/* GPU AXI bus (aclk) */
+#define PXA988_CLK_GC_MIX		47	/* GPU core source and divider, under PXA988_CLK_GC */
 
 /* the Cortex-A9 cores and their private timers (PERIPHCLK) */
 #define PXA988_CLK_CPU			60

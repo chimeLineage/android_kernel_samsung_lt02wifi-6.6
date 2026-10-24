@@ -25,6 +25,10 @@
  * here it hung the SoC at the next frequency change (2026-10-22,
  * lt02/ANDROID10.md).
  *
+ * The GPU follows the DDR (pxa988_gpu_follow()): its full rate with the DDR at
+ * the top, where the rail already is at its top level for the DDR, and 416
+ * MHz, one level down, with the DDR lower.
+ *
  * A change on the power I2C takes 1.1 ms idle and 2.2 ms with both cores
  * busy (2026-10-22), and the cores go up and down every few sampling periods
  * of ondemand while the screen moves. So the rail goes up at once and comes
@@ -74,6 +78,8 @@ static const int pxa986ax_svc_mv[9][VL_NUM] = {
 static const unsigned long cpu_khz_max[VL_NUM] = {624000, 624000, 1066000, 1205000};
 static const unsigned long ddr_hz_max[VL_NUM] = {312000000, 312000000, 312000000, 533000000};
 static const unsigned long gpu_hz_max[VL_NUM] = {0, 416000000, 624000000, 624000000};
+/* the GPU's rate with the DDR below its top: the vendor's step at VL1, pll1_416 */
+#define GPU_LOW_HZ		416000000U
 
 /* fuse block (AXI + 0x1410): main fuse 95-64 at 0x08, block 0 bits 224-255 at 0x10 */
 #define FUSE_95_64		0x08
@@ -95,6 +101,10 @@ struct pxa988_ddr {
 	unsigned long ddr_hz;
 	unsigned long gpu_hz;	/* 0 while the GPU island is off */
 	unsigned long gpu_rate;
+	/* the GPU's ceiling (pxa988_gpu_follow()): NULL without a gpu-mix clock */
+	struct clk *gpu_mix;
+	unsigned long gpu_high;	/* the core's rate at probe */
+	unsigned long gpu_cap;
 	int uv;			/* last voltage set */
 	struct delayed_work down;
 	struct notifier_block cpu_nb;
@@ -202,6 +212,60 @@ static int pxa988_rail_gpu(struct notifier_block *nb, unsigned long action, void
 	return NOTIFY_OK;
 }
 
+/*
+ * The GPU follows the DDR. What it draws here is bound by memory: with the DDR
+ * at 533 MHz its core at 416 MHz costs 4% on the shade composition and 28% on a
+ * plain frame (tools/hwbench, 2026-10-24), and the rail is already at its top
+ * for the DDR at 533, so there the GPU keeps its full rate at no cost. With the
+ * DDR lower it gets GPU_LOW_HZ, the vendor's step one level down (VL1), and the
+ * rail can stay down while the GPU works. The ceiling goes on the core's mix,
+ * the clock etnaviv's rate request reaches: before a higher rate the GPU's
+ * level goes up, after a lower rate it comes down. Going up, the rate is asked
+ * again: lowering the ceiling stored the clamped rate as the mix's request
+ * (clk_set_rate_range()), so it would not come back by itself; etnaviv puts
+ * its thermal rate back at the GPU's next resume.
+ */
+static int pxa988_gpu_follow(struct pxa988_ddr *d, unsigned long ddr_hz)
+{
+	unsigned long want;
+	int ret;
+
+	if (!d->gpu_mix)
+		return 0;
+	want = ddr_hz >= ddr_hz_max[VL_NUM - 1] ? d->gpu_high : GPU_LOW_HZ;
+	if (want == d->gpu_cap)
+		return 0;
+	if (want > d->gpu_cap) {
+		mutex_lock(&d->lock);
+		d->gpu_rate = want;
+		if (d->gpu_hz)
+			d->gpu_hz = want;
+		ret = pxa988_rail_apply(d);
+		mutex_unlock(&d->lock);
+		if (!ret)
+			ret = clk_set_max_rate(d->gpu_mix, want);
+		if (!ret)
+			ret = clk_set_rate(d->gpu_mix, want);
+	} else {
+		ret = clk_set_max_rate(d->gpu_mix, want);
+		if (!ret) {
+			mutex_lock(&d->lock);
+			d->gpu_rate = want;
+			if (d->gpu_hz)
+				d->gpu_hz = want;
+			ret = pxa988_rail_apply(d);
+			mutex_unlock(&d->lock);
+		}
+	}
+	if (ret) {
+		dev_err(d->dev, "GPU ceiling %lu -> %lu Hz (DDR %lu Hz) failed: %d\n",
+			d->gpu_cap, want, ddr_hz, ret);
+		return ret;
+	}
+	d->gpu_cap = want;
+	return 0;
+}
+
 static int pxa988_ddr_target(struct device *dev, unsigned long *freq, u32 flags)
 {
 	struct pxa988_ddr *d = dev_get_drvdata(dev);
@@ -217,18 +281,22 @@ static int pxa988_ddr_target(struct device *dev, unsigned long *freq, u32 flags)
 		return dev_pm_opp_set_rate(dev, *freq);
 
 	old = clk_get_rate(d->clk);
-	if (*freq > old) {
+	if (*freq > old)
 		ret = pxa988_rail_set(d, &d->ddr_hz, *freq);
-		if (ret)
-			return ret;
-	}
+	else
+		ret = pxa988_gpu_follow(d, *freq);
+	if (ret)
+		return ret;
 	ret = dev_pm_opp_set_rate(dev, *freq);
 	if (ret) {
 		pxa988_rail_set(d, &d->ddr_hz, clk_get_rate(d->clk));
+		pxa988_gpu_follow(d, clk_get_rate(d->clk));
 		return ret;
 	}
 	if (*freq < old)
 		ret = pxa988_rail_set(d, &d->ddr_hz, *freq);
+	else
+		ret = pxa988_gpu_follow(d, *freq);
 	return ret;
 }
 
@@ -311,6 +379,13 @@ static int pxa988_rail_init(struct pxa988_ddr *d, struct platform_device *pdev)
 	}
 	d->gpu_rate = clk_get_rate(gpu_clk);
 	clk_put(gpu_clk);
+	d->gpu_high = d->gpu_rate;
+	d->gpu_cap = d->gpu_rate;
+	if (d->gpu_mix && d->gpu_high <= GPU_LOW_HZ) {
+		dev_info(dev, "GPU at %lu Hz, not above %u: no ceiling to follow the DDR\n",
+			 d->gpu_high, GPU_LOW_HZ);
+		d->gpu_mix = NULL;
+	}
 
 	/*
 	 * The notifiers first, then the state: a change that lands in between
@@ -385,6 +460,9 @@ static int pxa988_ddr_probe(struct platform_device *pdev)
 	d->clk = devm_clk_get(dev, NULL);
 	if (IS_ERR(d->clk))
 		return dev_err_probe(dev, PTR_ERR(d->clk), "no clock\n");
+	d->gpu_mix = devm_clk_get_optional(dev, "gpu-mix");
+	if (IS_ERR(d->gpu_mix))
+		return dev_err_probe(dev, PTR_ERR(d->gpu_mix), "no gpu-mix clock\n");
 	platform_set_drvdata(pdev, d);
 
 	ret = devm_pm_opp_of_add_table(dev);

@@ -14,7 +14,8 @@ description:
   frequency the operating points set, with the timing tables the bootloader
   programs in the controller. With a vdd supply it also sets the voltage of
   the rail it shares with the cores and the GPU, from the chip's fused
-  profile.
+  profile, and caps the GPU core clock to a lower rail level while the DDR
+  is below its top.
 
 properties:
   compatible:
@@ -27,7 +28,17 @@ properties:
       - description: APMU_GEU, the clock the fuses are read with
 
   clocks:
-    maxItems: 1
+    minItems: 1
+    items:
+      - description: the DDR and AXI frequency
+      - description: the source and divider of the GPU core clock, which
+          takes the ceiling
+
+  clock-names:
+    minItems: 1
+    items:
+      - const: ddr
+      - const: gpu-mix
 
   operating-points-v2: true
 
@@ -57,7 +68,8 @@ examples:
         reg = <0xc0100000 0x10000>,
               <0xd4201410 0x14>,
               <0xd4282868 0x4>;
-        clocks = <&soc_clocks PXA988_CLK_DDR>;
+        clocks = <&soc_clocks PXA988_CLK_DDR>, <&soc_clocks PXA988_CLK_GC_MIX>;
+        clock-names = "ddr", "gpu-mix";
         operating-points-v2 = <&ddr_opp_table>;
         marvell,gpu = <&gpu>;
     };
