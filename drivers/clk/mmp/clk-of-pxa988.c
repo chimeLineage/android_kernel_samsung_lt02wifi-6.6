@@ -406,12 +406,21 @@ struct pxa988_gc_clk {
  * boot rate until the soc-thermal zone could slow it through etnaviv's
  * cooling device past 85 C (2026-10-22, with DraVee's yes); 1313 mV is above
  * the 1225 the vendor asks for at 624.
+ *
+ * The bus runs at 416 MHz from pll1_416, the top of the vendor's gc_aclk_tbl
+ * (clock-pxa988.c:1531; the vendor boots it at 312 and its DVFS table has no
+ * level for it). What the GPU draws here is bound by memory, not by the core:
+ * on the tablet (2026-10-24, tools/hwbench in one boot), core/bus 624/312
+ * 6.84 ms for the 1125x1920 wallpaper and 12.31 for the shade composition,
+ * 624/416 6.23 and 11.33, the core at 711 MHz (PLL2 single-ended output / 3,
+ * DraVee's yes to a GPU overclock) 1-3% more and etnaviv's whole boot slower;
+ * the shade's frames in SystemUI, 72 -> 61 ms median at 416.
  */
 static const struct pxa988_gc_clk gc_clks[] = {
 	{PXA988_CLK_GC, "gc_clk", "gc_mix", GC_FCLK_SEL_SHIFT, GC_FCLK_DIV_SHIFT,
 	 GC_FCLK_REQ_BIT, GC_FCLK_EN, 1, 0},
 	{PXA988_CLK_GC_BUS, "gc_bus_clk", "gc_bus_mix", GC_ACLK_SEL_SHIFT,
-	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN, 1, 1},
+	 GC_ACLK_DIV_SHIFT, GC_ACLK_REQ_BIT, GC_ACLK_EN, 0, 0},
 };
 
 static void __init pxa988_gc_select(void __iomem *reg, const struct pxa988_gc_clk *c)
