@@ -32,7 +32,7 @@
  * A change on the power I2C takes 1.1 ms idle and 2.2 ms with both cores
  * busy (2026-10-22), and the cores go up and down every few sampling periods
  * of ondemand while the screen moves. So the rail goes up at once and comes
- * down only after RAIL_DOWN_DELAY_MS with no consumer needing more: within a
+ * down only after rail_down_ms with no consumer needing more: within a
  * burst the changes find it already up.
  */
 
@@ -52,7 +52,17 @@
 #include <linux/workqueue.h>
 
 #define VL_NUM		4
-#define RAIL_DOWN_DELAY_MS	100
+/*
+ * How long the rail waits with no consumer needing more before it comes down;
+ * a parameter so lt02/tools/rail-trace.sh can weigh it on the tablet without a
+ * rebuild. Screen on and idle, 60 s each, twice (2026-10-24): at 100 ms the
+ * rail spent 8-10% of the time at its top level, 1077 mV on average, with 87-91
+ * changes; at 40 ms 3.6%, 1063 mV, 76-78 changes; 20 and 10 ms no lower and
+ * more changes. Scrolling and the shade the same at 100 and 40.
+ */
+static unsigned int rail_down_ms = 40;
+module_param(rail_down_ms, uint, 0644);
+MODULE_PARM_DESC(rail_down_ms, "ms with no consumer needing more before the rail comes down");
 
 /* BUCK1 steps: volt_to_reg() (dvfs-pxa988.c:239) rounds the table's mV down to them */
 #define BUCK1_BASE_UV	600000
@@ -161,7 +171,7 @@ static int pxa988_rail_apply(struct pxa988_ddr *d)
 	if (uv > d->uv)
 		return pxa988_rail_write(d, uv);
 	if (uv < d->uv)
-		mod_delayed_work(system_wq, &d->down, msecs_to_jiffies(RAIL_DOWN_DELAY_MS));
+		mod_delayed_work(system_wq, &d->down, msecs_to_jiffies(READ_ONCE(rail_down_ms)));
 	return 0;
 }
 
