@@ -427,6 +427,7 @@ mwifiex_wmm_init(struct mwifiex_adapter *adapter)
 							priv->tos_to_tid_inv[i];
 			priv->aggr_prio_tbl[i].ampdu_user =
 							priv->tos_to_tid_inv[i];
+			priv->aggr_prio_tbl[i].addba_timeouts = 0;
 		}
 
 		priv->aggr_prio_tbl[6].amsdu

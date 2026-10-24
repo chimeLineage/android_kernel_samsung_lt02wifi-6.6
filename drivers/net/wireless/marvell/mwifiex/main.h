@@ -281,6 +281,8 @@ struct mwifiex_tx_aggr {
 	u8 ampdu_user;
 	u8 ampdu_ap;
 	u8 amsdu;
+	/* ADDBA requests in a row that timed out, mwifiex_11n_addba_failed() */
+	u8 addba_timeouts;
 };
 
 enum mwifiex_ba_status {

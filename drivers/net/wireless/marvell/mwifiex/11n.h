@@ -12,10 +12,15 @@
 #include "11n_rxreorder.h"
 #include "wmm.h"
 
+/* ADDBA timeouts in a row before a TID gives up A-MPDU with the peer */
+#define MWIFIEX_ADDBA_TIMEOUTS_MAX	3
+
 int mwifiex_ret_11n_delba(struct mwifiex_private *priv,
 			  struct host_cmd_ds_command *resp);
 int mwifiex_ret_11n_addba_req(struct mwifiex_private *priv,
 			      struct host_cmd_ds_command *resp);
+void mwifiex_11n_addba_failed(struct mwifiex_private *priv, int tid,
+			      u8 *peer_mac, bool timeout);
 int mwifiex_cmd_11n_cfg(struct mwifiex_private *priv,
 			struct host_cmd_ds_command *cmd, u16 cmd_action,
 			struct mwifiex_ds_11n_tx_cfg *txcfg);

@@ -139,10 +139,43 @@ int mwifiex_ret_11n_delba(struct mwifiex_private *priv,
  * the response success status and taking actions accordingly (delete the
  * BA stream table in case of failure).
  */
+/*
+ * An ADDBA request to this peer and TID failed: the stream goes back to none.
+ * When the peer refused it, the TID has no A-MPDU with it until the next
+ * association; a timeout leaves the door open, but only for
+ * MWIFIEX_ADDBA_TIMEOUTS_MAX in a row, as a peer that never answers would
+ * otherwise get a new request after every few packets (an SD8787 sent one
+ * every few seconds to such an AP, and each one met the firmware's sleep).
+ */
+void mwifiex_11n_addba_failed(struct mwifiex_private *priv, int tid,
+			      u8 *peer_mac, bool timeout)
+{
+	int tid_down = mwifiex_wmm_downgrade_tid(priv, tid);
+	struct mwifiex_ra_list_tbl *ra_list;
+
+	ra_list = mwifiex_wmm_get_ralist_node(priv, tid_down, peer_mac);
+	if (ra_list) {
+		ra_list->ba_status = BA_SETUP_NONE;
+		ra_list->amsdu_in_ampdu = false;
+	}
+	mwifiex_del_ba_tbl(priv, tid, peer_mac, TYPE_DELBA_SENT, true);
+	if (!timeout) {
+		priv->aggr_prio_tbl[tid].ampdu_ap = BA_STREAM_NOT_ALLOWED;
+		return;
+	}
+	if (++priv->aggr_prio_tbl[tid].addba_timeouts <
+	    MWIFIEX_ADDBA_TIMEOUTS_MAX)
+		return;
+	mwifiex_dbg(priv->adapter, MSG,
+		    "ADDBA to %pM, TID %d: %d timeouts in a row, no A-MPDU until the next association\n",
+		    peer_mac, tid, MWIFIEX_ADDBA_TIMEOUTS_MAX);
+	priv->aggr_prio_tbl[tid].ampdu_ap = BA_STREAM_NOT_ALLOWED;
+}
+
 int mwifiex_ret_11n_addba_req(struct mwifiex_private *priv,
 			      struct host_cmd_ds_command *resp)
 {
-	int tid, tid_down;
+	int tid;
 	struct host_cmd_ds_11n_addba_rsp *add_ba_rsp = &resp->params.add_ba_rsp;
 	struct mwifiex_tx_ba_stream_tbl *tx_ba_tbl;
 	struct mwifiex_ra_list_tbl *ra_list;
@@ -154,22 +187,17 @@ int mwifiex_ret_11n_addba_req(struct mwifiex_private *priv,
 	tid = (block_ack_param_set & IEEE80211_ADDBA_PARAM_TID_MASK)
 	       >> BLOCKACKPARAM_TID_POS;
 
-	tid_down = mwifiex_wmm_downgrade_tid(priv, tid);
-	ra_list = mwifiex_wmm_get_ralist_node(priv, tid_down, add_ba_rsp->
-		peer_mac_addr);
 	if (le16_to_cpu(add_ba_rsp->status_code) != BA_RESULT_SUCCESS) {
-		if (ra_list) {
-			ra_list->ba_status = BA_SETUP_NONE;
-			ra_list->amsdu_in_ampdu = false;
-		}
-		mwifiex_del_ba_tbl(priv, tid, add_ba_rsp->peer_mac_addr,
-				   TYPE_DELBA_SENT, true);
-		if (add_ba_rsp->add_rsp_result != BA_RESULT_TIMEOUT)
-			priv->aggr_prio_tbl[tid].ampdu_ap =
-				BA_STREAM_NOT_ALLOWED;
+		mwifiex_11n_addba_failed(priv, tid, add_ba_rsp->peer_mac_addr,
+					 add_ba_rsp->add_rsp_result ==
+					 BA_RESULT_TIMEOUT);
 		return 0;
 	}
+	priv->aggr_prio_tbl[tid].addba_timeouts = 0;
 
+	ra_list = mwifiex_wmm_get_ralist_node(priv,
+					      mwifiex_wmm_downgrade_tid(priv, tid),
+					      add_ba_rsp->peer_mac_addr);
 	tx_ba_tbl = mwifiex_get_ba_tbl(priv, tid, add_ba_rsp->peer_mac_addr);
 	if (tx_ba_tbl) {
 		mwifiex_dbg(priv->adapter, EVENT, "info: BA stream complete\n");
@@ -511,9 +539,11 @@ void mwifiex_11n_delete_all_tx_ba_stream_tbl(struct mwifiex_private *priv)
 
 	INIT_LIST_HEAD(&priv->tx_ba_stream_tbl_ptr);
 
-	for (i = 0; i < MAX_NUM_TID; ++i)
+	for (i = 0; i < MAX_NUM_TID; ++i) {
 		priv->aggr_prio_tbl[i].ampdu_ap =
 			priv->aggr_prio_tbl[i].ampdu_user;
+		priv->aggr_prio_tbl[i].addba_timeouts = 0;
+	}
 }
 
 /*
