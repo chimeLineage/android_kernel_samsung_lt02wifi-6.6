@@ -5,11 +5,9 @@
 # reference, carries the zImage with the DTB appended and an empty ramdisk, that
 # EXTRA_BOOTARGS land in the appended DTB (the Sbl ignores the boot.img command
 # line) and the DTB stays untouched without them, and that both TWRP zips write
-# the right boot.img to the KERNEL partition behind the device assert. With
-# RAMDISK, the boot image carries that ramdisk padded with zeros to the 1 MiB the
-# Sbl announces, and a ramdisk over 1 MiB, not gzip, without /init or missing is
-# refused. Mutants of the script (DTB not appended, 4096 byte pages, extra
-# arguments dropped, no 1 MiB limit, no padding) fail.
+# the right boot.img to the KERNEL partition behind the device assert. RAMDISK,
+# which no stage uses any more, is refused. Mutants of the script (DTB not
+# appended, 4096 byte pages, extra arguments dropped) fail.
 # usage: lt02/test-bootimg.sh
 set -u
 K=$(cd "$(dirname "$0")/.." && pwd)
@@ -38,41 +36,18 @@ printf '%s\n' 'assert(getprop("ro.product.device") == "lt02wifi" || getprop("ro.
     'ui_print("17.1");' > "$T/z/META-INF/com/google/android/updater-script"
 (cd "$T/z" && python3 -I -m zipfile -c "$T/z171.zip" META-INF) || { echo "FALHA zip falso"; exit 1; }
 
-# Ramdisks for RAMDISK=: a gzip newc cpio with the given entries (name, size of
-# random content), and a file that is not gzip
-cpio() {  # cpio <out> <name> <size> [<name> <size>...]
-    python3 -I - "$@" <<'PY'
-import gzip, os, sys
-out, args = sys.argv[1], sys.argv[2:]
-def entry(name, data, mode):
-    n = name.encode() + b'\0'
-    h = b'070701' + b''.join(b'%08X' % v for v in (1, mode, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(n), 0))
-    r = h + n
-    r += b'\0' * (-len(r) % 4)
-    return r + data + b'\0' * (-len(data) % 4)
-a = b''.join(entry(args[i], os.urandom(int(args[i + 1])), 0o100755) for i in range(0, len(args), 2))
-a += entry('TRAILER!!!', b'', 0)
-open(out, 'wb').write(gzip.compress(a, mtime=0))
-PY
-}
-cpio "$T/rd-ok.cpio.gz" init 200000 fstab.pxa988 2000
-cpio "$T/rd-grande.cpio.gz" init 1100000
-cpio "$T/rd-sem-init.cpio.gz" fstab.pxa988 2000
-head -c 4000 /dev/urandom > "$T/rd-nao-gzip"
-RAMDISK_T=
-
-roda() {  # roda <script> [EXTRA_BOOTARGS]; RAMDISK_T is passed as RAMDISK
-    rm -f "$E"/boot.img "$E"/*.zip "$E"/SHA256SUMS "$E"/appended.dt* "$E"/ramdisk.cpio.gz
+roda() {  # roda <script> [EXTRA_BOOTARGS]
+    rm -f "$E"/boot.img "$E"/*.zip "$E"/SHA256SUMS "$E"/appended.dt*
     BOOT171=$T/boot171.img ZIP171=$T/z171.zip MKBOOTIMG=$MK DTC=$DTC EXTRA_BOOTARGS=${2:-} \
-        RAMDISK=$RAMDISK_T bash "$1" "$E" > "$T/saida" 2>&1
+        bash "$1" "$E" > "$T/saida" 2>&1
 }
 
-confere() {  # confere <bootargs esperados> [<ramdisk dado>]: prints the failures, exit 0 when all pass
+confere() {  # confere <bootargs esperados>: prints the failures, exit 0 when all pass
     [ -f "$E/boot.img" ] || { echo "sem boot.img"; return 1; }
     "$DTC" -q -I dtb -O dts "$E/appended.dtb" 2>/dev/null | sed -n 's/.*bootargs = "\(.*\)";/\1/p' > "$T/bootargs"
-    python3 -I - "$E" "$T/boot171.img" "$1" "$T/bootargs" "${2:-}" <<'PY'
+    python3 -I - "$E" "$T/boot171.img" "$1" "$T/bootargs" <<'PY'
 import gzip, struct, sys, zipfile
-e, ref, want, got_file, given = sys.argv[1:]
+e, ref, want, got_file = sys.argv[1:]
 got = open(got_file).read().strip()
 falhas = []
 def hdr(p):
@@ -90,16 +65,9 @@ if got != want:
     falhas.append(f'bootargs do DTB anexado: {got!r}, esperado {want!r}')
 roff = pg + (ks + pg - 1) // pg * pg
 rd = img[roff:roff + rs]
-if given:
-    g = open(given, 'rb').read()
-    if rs != 0x100000:
-        falhas.append(f'ramdisk de {rs} bytes no boot.img, esperado 1 MiB (a janela do initrd= do Sbl)')
-    if not rd.startswith(g) or rd[len(g):].strip(b'\0'):
-        falhas.append('ramdisk do boot.img nao e o RAMDISK dado seguido de zeros')
-else:
-    cpio = gzip.decompress(rd)
-    if not cpio.startswith(b'070701') or b'TRAILER!!!' not in cpio or cpio.count(b'070701') != 1:
-        falhas.append('ramdisk nao e um cpio vazio')
+cpio = gzip.decompress(rd)
+if not cpio.startswith(b'070701') or b'TRAILER!!!' not in cpio or cpio.count(b'070701') != 1:
+    falhas.append('ramdisk nao e um cpio vazio')
 if cmd != want:
     falhas.append(f'cmdline do cabecalho: {cmd!r}, esperado {want!r}')
 for nome, boot in (('d1-test.zip', img), ('volta-17.1.zip', open(ref, 'rb').read())):
@@ -140,35 +108,11 @@ sed 's|if \[ -n "$EXTRA_BOOTARGS" \]; then|if false; then|' "$K/lt02/bootimg.sh"
 roda "$T/m3.sh" nohlt; confere "$BASE nohlt" > /dev/null && falha "mutante que ignora EXTRA_BOOTARGS passou" \
     || ok "mutante que ignora EXTRA_BOOTARGS pego"
 
-# RAMDISK
-RAMDISK_T=$T/rd-ok.cpio.gz
-if roda "$K/lt02/bootimg.sh" && out=$(confere "$BASE" "$RAMDISK_T"); then
-    ok "RAMDISK vai no boot.img com zeros ate 1 MiB, o resto igual"
-else
-    falha "RAMDISK: $(cat "$T/saida") ${out:-}"
-fi
-grep -q ' ramdisk.cpio.gz$' "$E/SHA256SUMS" 2>/dev/null && ok "SHA256SUMS com o ramdisk.cpio.gz" || falha "SHA256SUMS sem o ramdisk"
-recusa() {  # recusa <script> <ramdisk> <trecho da mensagem>: 0 when the script refuses it with that message
-    RAMDISK_T=$2; roda "$1" && return 1
-    [ ! -f "$E/boot.img" ] && grep -q "$3" "$T/saida"
-}
-recusa "$K/lt02/bootimg.sh" "$T/rd-grande.cpio.gz" 'the Sbl gives the kernel 1048576' \
-    && ok "RAMDISK acima de 1 MiB recusado" || falha "RAMDISK acima de 1 MiB: $(cat "$T/saida")"
-recusa "$K/lt02/bootimg.sh" "$T/rd-nao-gzip" 'not gzip' \
-    && ok "RAMDISK que nao e gzip recusado" || falha "RAMDISK nao gzip: $(cat "$T/saida")"
-recusa "$K/lt02/bootimg.sh" "$T/rd-sem-init.cpio.gz" 'no /init' \
-    && ok "RAMDISK sem /init recusado" || falha "RAMDISK sem /init: $(cat "$T/saida")"
-recusa "$K/lt02/bootimg.sh" "$T/nao-existe.cpio.gz" 'missing:' \
-    && ok "RAMDISK ausente para com 'missing'" || falha "RAMDISK ausente: $(cat "$T/saida")"
-sed '/if len(data) > window:/,+2d' "$K/lt02/bootimg.sh" > "$T/m4.sh"
-recusa "$T/m4.sh" "$T/rd-grande.cpio.gz" 'the Sbl gives the kernel' \
-    && falha "mutante sem o limite de 1 MiB passou" || ok "mutante sem o limite de 1 MiB pego"
-sed "s|data + b'\\\\0' \* (window - len(data))|data|" "$K/lt02/bootimg.sh" > "$T/m5.sh"
-cmp -s "$T/m5.sh" "$K/lt02/bootimg.sh" && falha "mutante sem enchimento nao mudou o script"
-RAMDISK_T=$T/rd-ok.cpio.gz; roda "$T/m5.sh"; confere "$BASE" "$RAMDISK_T" > /dev/null \
-    && falha "mutante sem enchimento ate 1 MiB passou" || ok "mutante sem enchimento ate 1 MiB pego"
-RAMDISK_T=
-
+rm -f "$E"/boot.img
+BOOT171=$T/boot171.img ZIP171=$T/z171.zip MKBOOTIMG=$MK DTC=$DTC RAMDISK=$T/r171 bash "$K/lt02/bootimg.sh" "$E" \
+    > "$T/saida" 2>&1 && falha "RAMDISK passou" \
+    || { [ ! -f "$E/boot.img" ] && grep -q 'RAMDISK is gone' "$T/saida" && ok "RAMDISK recusado" \
+         || falha "RAMDISK: $(cat "$T/saida")"; }
 roda "$K/lt02/bootimg.sh"; rm -f "$E/zImage"
 BOOT171=$T/boot171.img ZIP171=$T/z171.zip MKBOOTIMG=$MK DTC=$DTC bash "$K/lt02/bootimg.sh" "$E" > "$T/saida" 2>&1 \
     && falha "sem zImage passou" || { grep -q 'missing:' "$T/saida" && ok "sem zImage para com 'missing'" || falha "sem zImage: $(cat "$T/saida")"; }

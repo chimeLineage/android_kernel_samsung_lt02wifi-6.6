@@ -3,9 +3,11 @@
 # allnoconfig + lt02/<stage>.config, the stage init as initramfs, zImage and
 # the board DTB. Checks that Kconfig honoured the fragment and that the DTB
 # fits the vendor 3.4 kexec layout, then copies the result with SHA256SUMS.
-# A stage listed in RAMDISK_STAGES has no init of its own: /init comes from the
-# ramdisk of the boot.img (lt02/bootimg.sh RAMDISK=), and the kernel image has
-# to end below the address where the Sbl leaves that ramdisk.
+# A stage listed in ROOT_STAGES has no init and no initramfs of its own: the
+# kernel mounts the Lineage 17.1 system image as root and runs its /init
+# (lt02/tools/pack-u1.sh), and the fragment has to turn initrd support off, so
+# the window where the Sbl would leave a boot.img ramdisk ("initrd=0x01100000,1m")
+# means nothing to the kernel.
 # Run it inside machine-lock.
 #
 # usage: lt02/build.sh [stage]        stage: m1 (default), m2, d1..d8, u1
@@ -19,11 +21,13 @@ K=$(cd "$(dirname "$0")/.." && pwd)
 STAGE=${1:-m1}
 FRAG=$K/lt02/$STAGE.config
 INIT=$K/lt02/initramfs/init-$STAGE.c
-# The Android 10 init of the Lineage 17.1 ramdisk (lt02/ANDROID10.md)
-RAMDISK_STAGES=" u1 "
+# The Android 10 init of the Lineage 17.1 system image (lt02/ANDROID10.md)
+ROOT_STAGES=" u1 "
 [ -f "$FRAG" ] || { echo "no fragment for stage $STAGE: $FRAG"; exit 2; }
-if [[ "$RAMDISK_STAGES" == *" $STAGE "* ]]; then
-    [ ! -e "$INIT" ] || { echo "stage $STAGE takes /init from the ramdisk, but $INIT exists"; exit 2; }
+if [[ "$ROOT_STAGES" == *" $STAGE "* ]]; then
+    [ ! -e "$INIT" ] || { echo "stage $STAGE takes /init from the system image, but $INIT exists"; exit 2; }
+    grep -qx '# CONFIG_BLK_DEV_INITRD is not set' "$FRAG" \
+        || { echo "stage $STAGE mounts the system image as root, but $FRAG keeps initrd support"; exit 2; }
     INIT=
 else
     [ -f "$INIT" ] || { echo "no init for stage $STAGE: $INIT"; exit 2; }
@@ -48,12 +52,8 @@ DTB=pxa986-samsung-lt02wifi.dtb
 # (KEXEC_ARM_ATAGS_OFFSET): the DTB sits at base + 0x1000 and has to end before
 # the zImage at base + 0x8000
 DTB_MAX=$((0x7000))
-# The Sbl leaves the boot.img ramdisk at 0x01100000 and says so on its command
-# line ("initrd=0x01100000,1m", boot66/dump-20261020-1224/atags.bin). The kernel
-# runs from physical 0 (all 1 GiB is RAM in the D8 log, so PHYS_OFFSET is 0;
-# PAGE_OFFSET 0xc0000000 with VMSPLIT_3G), and an initrd that overlaps the
-# kernel image is dropped (reserve_initrd_mem(), init/initramfs.c)
-INITRD_PHYS=$((0x01100000))
+# The kernel runs from physical 0 (all 1 GiB is RAM in the D8 log, so PHYS_OFFSET
+# is 0; PAGE_OFFSET 0xc0000000 with VMSPLIT_3G)
 PAGE_OFFSET=$((0xc0000000))
 
 echo "== $STAGE at $REV, out $OUT"
@@ -73,7 +73,8 @@ file /init $OUT/lt02/init 0755 0 0
 EOF
     printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$OUT/lt02/initramfs.list" > "$OUT/lt02/initramfs.config"
 else
-    printf 'CONFIG_INITRAMFS_SOURCE=""\n' > "$OUT/lt02/initramfs.config"
+    # no initrd support, so no INITRAMFS_SOURCE to set
+    : > "$OUT/lt02/initramfs.config"
 fi
 
 if [ -n "$FW_LIST" ]; then
@@ -94,17 +95,6 @@ D=$OUT/arch/arm/boot/dts/marvell/$DTB
 d=$(stat -c%s "$D")
 [ "$d" -le "$DTB_MAX" ] || { echo "DTB has $d bytes, the kexec layout allows $DTB_MAX"; exit 1; }
 END=$((0x$(awk '$3 == "_end" { print $1 }' "$OUT/System.map") - PAGE_OFFSET))
-if [ -z "$INIT" ] && [ "$END" -gt "$INITRD_PHYS" ]; then
-    printf 'kernel ends at 0x%08x, past the ramdisk the Sbl leaves at 0x%08x\n' "$END" "$INITRD_PHYS"
-    exit 1
-fi
-# The decompressor copies the zImage past the decompressed kernel before it runs, and that copy has to end
-# below the ramdisk too (lt02/tools/reloc_budget.py)
-RELOC=
-if [ -z "$INIT" ]; then
-    RELOC=$(python3 -I "$K/lt02/tools/reloc_budget.py" "$OUT/arch/arm/boot/Image" "$Z" "$D") \
-        || { echo "the zImage relocation passes the ramdisk at 0x01100000: $RELOC"; exit 1; }
-fi
 
 mkdir -p "$ENTREGA"
 cp "$Z" "$ENTREGA/zImage"
@@ -122,9 +112,8 @@ fi
     if [ -n "$INIT" ]; then
         printf 'kernel image ends at 0x%08x, init-%s built in\n' "$END" "$STAGE"
     else
-        printf 'kernel image ends at 0x%08x, below the Sbl ramdisk at 0x%08x; /init from the boot.img ramdisk\n' \
-            "$END" "$INITRD_PHYS"
-        echo "zImage relocation: $RELOC (lt02/tools/reloc_budget.py)"
+        printf 'kernel image ends at 0x%08x, no initramfs: /init from the system image (lt02/tools/pack-u1.sh)\n' \
+            "$END"
     fi
     echo "clang: $(clang --version | head -1)"
     for f in $FW_LIST; do
