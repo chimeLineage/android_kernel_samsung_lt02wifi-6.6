@@ -1731,10 +1731,14 @@ done:
 	return 0;
 }
 
+/*
+ * rx_channel is the channel the firmware was on when the frame came in, 0 when
+ * the report does not say.
+ */
 static int
 mwifiex_parse_single_response_buf(struct mwifiex_private *priv, u8 **bss_info,
 				  u32 *bytes_left, u64 fw_tsf, u8 *radio_type,
-				  bool ext_scan, s32 rssi_val)
+				  u8 rx_channel, bool ext_scan, s32 rssi_val)
 {
 	struct mwifiex_adapter *adapter = priv->adapter;
 	struct mwifiex_chan_freq_power *cfp;
@@ -1845,7 +1849,7 @@ mwifiex_parse_single_response_buf(struct mwifiex_private *priv, u8 **bss_info,
 	}
 
 	if (channel) {
-		struct ieee80211_channel *chan;
+		struct ieee80211_channel *chan, *rx_chan;
 		u8 band;
 
 		/* Skip entry if on csa closed channel */
@@ -1866,9 +1870,26 @@ mwifiex_parse_single_response_buf(struct mwifiex_private *priv, u8 **bss_info,
 
 		chan = ieee80211_get_channel(priv->wdev.wiphy, freq);
 
+		/* Tell cfg80211 the channel the frame came in on, not the
+		 * one in its DS IE: when they differ cfg80211 files the BSS
+		 * under the DS channel and keeps the signal it had. The
+		 * SD8787 hears a 2.4 GHz beacon up to seven channels away,
+		 * 30 dB weaker; told the DS channel, cfg80211 took the
+		 * signal from the last channel of the scan that heard it.
+		 */
+		rx_chan = NULL;
+		if (rx_channel && rx_channel != channel) {
+			cfp = mwifiex_get_cfp(priv, band, rx_channel, 0);
+			if (cfp)
+				rx_chan = ieee80211_get_channel(priv->wdev.wiphy,
+								cfp->freq);
+		}
+		if (!rx_chan)
+			rx_chan = chan;
+
 		if (chan && !(chan->flags & IEEE80211_CHAN_DISABLED)) {
 			bss = cfg80211_inform_bss(priv->wdev.wiphy,
-					    chan, CFG80211_BSS_FTYPE_UNKNOWN,
+					    rx_chan, CFG80211_BSS_FTYPE_UNKNOWN,
 					    bssid, timestamp,
 					    cap_info_bitmap, beacon_period,
 					    ie_buf, ie_len, rssi, GFP_ATOMIC);
@@ -2224,7 +2245,7 @@ int mwifiex_ret_802_11_scan(struct mwifiex_private *priv,
 		ret = mwifiex_parse_single_response_buf(priv, &bss_info,
 							&bytes_left,
 							le64_to_cpu(fw_tsf),
-							radio_type, false, 0);
+							radio_type, 0, false, 0);
 		if (ret)
 			goto check_next_scan;
 	}
@@ -2608,6 +2629,7 @@ int mwifiex_handle_event_ext_scan_report(struct mwifiex_private *priv,
 	struct mwifiex_ie_types_bss_scan_rsp *scan_rsp_tlv;
 	struct mwifiex_ie_types_bss_scan_info *scan_info_tlv;
 	u8 *radio_type;
+	u8 rx_channel;
 	u64 fw_tsf = 0;
 	s32 rssi = 0;
 	struct mwifiex_event_scan_result *event_scan = buf;
@@ -2710,12 +2732,15 @@ int mwifiex_handle_event_ext_scan_report(struct mwifiex_private *priv,
 				    "info: InterpretIE: RSSI=%d\n", rssi);
 			fw_tsf = le64_to_cpu(scan_info_tlv->tsf);
 			radio_type = &scan_info_tlv->radio_type;
+			rx_channel = scan_info_tlv->channel;
 		} else {
 			radio_type = NULL;
+			rx_channel = 0;
 		}
 		ret = mwifiex_parse_single_response_buf(priv, &bss_info,
 							&bytes_left, fw_tsf,
-							radio_type, true, rssi);
+							radio_type, rx_channel,
+							true, rssi);
 		if (ret)
 			goto check_next_scan;
 	}
