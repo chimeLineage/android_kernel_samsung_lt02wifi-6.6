@@ -828,12 +828,56 @@ int mwifiex_process_cmdresp(struct mwifiex_adapter *adapter)
 	cmdresp_no = (orig_cmdresp_no & HostCmd_CMD_ID_MASK);
 
 	if (adapter->curr_cmd->cmd_no != cmdresp_no) {
+		struct sk_buff *skb = adapter->curr_cmd->resp_skb;
+		struct host_cmd_ds_command *sent =
+			(struct host_cmd_ds_command *)adapter->curr_cmd->cmd_skb->data;
+		u16 seq = le16_to_cpu(sent->seq_num);
+
 		mwifiex_dbg(adapter, ERROR,
-			    "cmdresp error: cmd=0x%x cmd_resp=0x%x\n",
-			    adapter->curr_cmd->cmd_no, cmdresp_no);
+			    "cmdresp error: cmd=0x%x seqno 0x%x, resp=0x%x seqno 0x%x\n",
+			    adapter->curr_cmd->cmd_no, seq, orig_cmdresp_no,
+			    le16_to_cpu(resp->seq_num));
 		print_hex_dump(KERN_ERR, "cmdresp: ", DUMP_PREFIX_OFFSET, 16, 1,
-			       resp, min_t(u32, adapter->curr_cmd->resp_skb->len, 64),
-			       false);
+			       resp, min_t(u32, skb->len, 64), false);
+		if (le16_to_cpu(resp->seq_num) != seq) {
+			/*
+			 * Not an answer to the pending command: drop it and
+			 * keep waiting, the command timer still runs.
+			 */
+			adapter->curr_cmd->resp_skb = NULL;
+			adapter->if_ops.cmdrsp_complete(adapter, skb);
+			return -1;
+		}
+		/*
+		 * The firmware answered the pending command under another
+		 * command id: the SD8787 does it to an ADDBA request now and
+		 * then while it goes to sleep, with a transmit buffer in the
+		 * body. End the command with an error, as for a response
+		 * without the response bit, instead of letting it time out
+		 * and reset the card; the vendor driver takes any response as
+		 * the answer to the pending command.
+		 */
+		del_timer_sync(&adapter->cmd_timer);
+		clear_bit(MWIFIEX_IS_CMD_TIMEDOUT, &adapter->work_flags);
+		if (adapter->curr_cmd->cmd_no == HostCmd_CMD_11N_ADDBA_REQ) {
+			struct host_cmd_ds_11n_addba_req *req =
+				&sent->params.add_ba_req;
+			struct mwifiex_private *bss_priv =
+				mwifiex_get_priv_by_id(adapter,
+						       HostCmd_GET_BSS_NO(seq),
+						       HostCmd_GET_BSS_TYPE(seq));
+
+			mwifiex_11n_addba_failed(bss_priv ? bss_priv : priv,
+				(le16_to_cpu(req->block_ack_param_set) &
+				 IEEE80211_ADDBA_PARAM_TID_MASK) >>
+				BLOCKACKPARAM_TID_POS, req->peer_mac_addr, true);
+		}
+		if (adapter->curr_cmd->wait_q_enabled)
+			adapter->cmd_wait_q.status = -1;
+		mwifiex_recycle_cmd_node(adapter, adapter->curr_cmd);
+		spin_lock_bh(&adapter->mwifiex_cmd_lock);
+		adapter->curr_cmd = NULL;
+		spin_unlock_bh(&adapter->mwifiex_cmd_lock);
 		return -1;
 	}
 	/* Now we got response from FW, cancel the command timer */
