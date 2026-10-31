@@ -72,6 +72,10 @@ done
 [ -x "$CLANG_DIR/clang" ] || { echo "clang not found: $CLANG_DIR"; exit 2; }
 export PATH=$CLANG_DIR:$PATH
 M=(make -C "$K" O="$OUT" ARCH=arm LLVM=1 -j"$(nproc)")
+# The pmos stage builds the release of the pmaports package, 6.6.143 with no "+" (the package builds from a
+# tarball, with no git to mark it), so this kernel finds the modules installed on the tablet; an empty
+# LOCALVERSION on the command line is what drops the "+" (scripts/setlocalversion)
+[ -z "$NOINIT" ] || M+=(LOCALVERSION=)
 DTB=pxa986-samsung-lt02wifi.dtb
 # The vendor 3.4 machine_kexec() passes r2 = zImage address - 0x8000 + 0x1000
 # (KEXEC_ARM_ATAGS_OFFSET): the DTB sits at base + 0x1000 and has to end before
