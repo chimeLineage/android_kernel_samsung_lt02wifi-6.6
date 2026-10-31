@@ -479,6 +479,19 @@ dtb_check_done:
 		add	r10, r10, #((reloc_code_end - restart + 256) & ~255)
 		bic	r10, r10, #255
 
+#if defined(CONFIG_ARM_ZIMAGE_RELOC_MIN) && CONFIG_ARM_ZIMAGE_RELOC_MIN
+		/*
+		 * Not below the start of RAM + CONFIG_ARM_ZIMAGE_RELOC_MIN,
+		 * past an initrd the boot loader left after the kernel.
+		 */
+		sub	r0, r4, #TEXT_OFFSET
+		bic	r0, r0, #1
+		ldr	r1, =CONFIG_ARM_ZIMAGE_RELOC_MIN
+		add	r0, r0, r1
+		cmp	r10, r0
+		movlo	r10, r0
+#endif
+
 		/* Get start of code we want to copy and align it down. */
 		adr	r5, restart
 		bic	r5, r5, #31

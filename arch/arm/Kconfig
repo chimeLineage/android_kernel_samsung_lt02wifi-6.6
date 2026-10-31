@@ -1567,6 +1567,24 @@ config ARM_ATAG_DTB_COMPAT_CMDLINE_EXTEND
 
 endchoice
 
+config ARM_ZIMAGE_RELOC_MIN
+	hex "Lowest offset into RAM the decompressor may copy itself to"
+	depends on !ZBOOT_ROM
+	default 0x0
+	help
+	  When the zImage sits where its kernel decompresses to, the
+	  decompressor first copies itself (with an appended DTB) past the end
+	  of the decompressed kernel. A boot loader that leaves an initrd there,
+	  whatever the boot image asks for (the Samsung Sbl of the PXA986
+	  SM-T210 puts it 0x01100000 into RAM), loses it to that copy.
+
+	  A nonzero value is the lowest offset from the start of RAM the copy
+	  may go to: the end of the initrd, so the copy lands past it. The
+	  decompressed kernel, its .bss included, still has to end before the
+	  initrd, and RAM from this offset on has to be free for the copy.
+
+	  If unsure, leave it at 0.
+
 config CMDLINE
 	string "Default kernel command string"
 	default ""
