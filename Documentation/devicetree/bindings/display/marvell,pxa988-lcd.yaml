@@ -27,6 +27,15 @@ properties:
     maxItems: 1
     description: The controller's interrupt, of which the end of frame is used.
 
+  rotation:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 90, 180, 270]
+    description: |
+      How the panel sits in the device, in degrees counter-clockwise, as the
+      "rotation" of panel-common.yaml. It reaches userspace as the
+      connector's panel orientation, from which the console and the
+      compositors turn the image upright.
+
 required:
   - compatible
   - reg
