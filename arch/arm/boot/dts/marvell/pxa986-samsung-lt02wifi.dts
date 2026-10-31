@@ -438,6 +438,13 @@
  * simpledrm and flips the GPU's frames by address instead of copying them.
  */
 &lcd {
+	/*
+	 * The panel is 1024x600 lying down, its left side at the top of the
+	 * casing, and the touch reports upright (600x1024): the stock Android
+	 * turned the image by 270 (ro.sf.hwrotation), as the 17.1 does with
+	 * ro.surface_flinger.primary_display_orientation=ORIENTATION_270
+	 */
+	rotation = <270>;
 	status = "okay";
 };
 
