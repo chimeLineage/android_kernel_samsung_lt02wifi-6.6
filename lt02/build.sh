@@ -17,7 +17,14 @@
 # CONFIG_CMDLINE_INITRD_SIZE, and the decompressed kernel has to end below the
 # window.
 #
-# usage: lt02/build.sh [stage]        stage: m1 (default), m2, d1..d8, u1, p1
+# A stage listed in NOINIT_STAGES (pmos) has no init of its own either: the
+# postmarketOS initramfs comes in the boot.img ramdisk, so it keeps initrd
+# support, sets CONFIG_CMDLINE_INITRD_SIZE, builds its modules and has the same
+# window check as a ramdisk stage (lt02/check-window.py). Its kernel is too large
+# for the zImage copy to fit under the window, so it sets
+# CONFIG_ARM_ZIMAGE_RELOC_MIN and the decompressor copies itself past the window.
+#
+# usage: lt02/build.sh [stage]        stage: m1 (default), m2, d1..d8, u1, p1, pmos
 # env:   OUT      build dir   (default ../kernel-6.6-out/<stage>)
 #        ENTREGA  output dir  (default ~/Arquivo/Android/lt02wifi/boot66/<stage>-<commit>)
 #        CLANG_DIR            (default the lineage-24 tree's clang-r547379)
@@ -33,8 +40,16 @@ ROOT_STAGES=" u1 "
 RAMDISK_STAGES=" p1 "
 RAMDISK=
 [[ "$RAMDISK_STAGES" == *" $STAGE "* ]] && RAMDISK=1
+NOINIT_STAGES=" pmos "
+NOINIT=
+[[ "$NOINIT_STAGES" == *" $STAGE "* ]] && NOINIT=1
 [ -f "$FRAG" ] || { echo "no fragment for stage $STAGE: $FRAG"; exit 2; }
-if [[ "$ROOT_STAGES" == *" $STAGE "* ]]; then
+if [ -n "$NOINIT" ]; then
+    [ ! -e "$INIT" ] || { echo "stage $STAGE takes /init from the postmarketOS initramfs, but $INIT exists"; exit 2; }
+    grep -q '^CONFIG_CMDLINE_INITRD_SIZE="..*"$' "$FRAG" \
+        || { echo "stage $STAGE boots a ramdisk, but $FRAG does not set CONFIG_CMDLINE_INITRD_SIZE"; exit 2; }
+    INIT=
+elif [[ "$ROOT_STAGES" == *" $STAGE "* ]]; then
     [ ! -e "$INIT" ] || { echo "stage $STAGE takes /init from the system image, but $INIT exists"; exit 2; }
     grep -qx '# CONFIG_BLK_DEV_INITRD is not set' "$FRAG" \
         || { echo "stage $STAGE mounts the system image as root, but $FRAG keeps initrd support"; exit 2; }
@@ -111,21 +126,24 @@ fi
     "$OUT/lt02/firmware.config"
 "${M[@]}" olddefconfig
 python3 "$K/lt02/check-config.py" "$OUT/.config" "$FRAG" "$OUT/lt02/initramfs.config" "$OUT/lt02/firmware.config"
-"${M[@]}" zImage dtbs
+if grep -qx 'CONFIG_MODULES=y' "$OUT/.config"; then
+    "${M[@]}" zImage dtbs modules
+else
+    "${M[@]}" zImage dtbs
+fi
 
 Z=$OUT/arch/arm/boot/zImage
 D=$OUT/arch/arm/boot/dts/marvell/$DTB
 d=$(stat -c%s "$D")
 [ "$d" -le "$DTB_MAX" ] || { echo "DTB has $d bytes, the kexec layout allows $DTB_MAX"; exit 1; }
 END=$((0x$(awk '$3 == "_end" { print $1 }' "$OUT/System.map") - PAGE_OFFSET))
-if [ -n "$RAMDISK" ]; then
-    # The decompressor moves the zImage past the end of the decompressed image
-    # when they overlap; image, that copy and the DTB have to end before the
-    # ramdisk window, or they overwrite the ramdisk (23/10, lt02/ANDROID10.md)
-    TOPO=$((END + $(stat -c%s "$Z") + d))
-    [ "$TOPO" -lt $((0x01100000)) ] \
-        || { printf 'kernel, zImage copy and DTB end at 0x%08x, inside the ramdisk window at 0x01100000\n' "$TOPO"; exit 1; }
-    "$OUT/usr/gen_init_cpio" "$OUT/lt02/ramdisk.list" | gzip -9 -n > "$OUT/lt02/ramdisk.cpio.gz"
+if [ -n "$RAMDISK" ] || [ -n "$NOINIT" ]; then
+    # The decompressor copies the zImage past the end of the decompressed image
+    # when they overlap; neither may land on the ramdisk (23/10, lt02/ANDROID10.md)
+    JANELA=$(python3 "$K/lt02/check-window.py" "$OUT/System.map" "$OUT/.config" "$Z" "$D") \
+        || { echo "$JANELA"; exit 1; }
+    echo "$JANELA"
+    [ -z "$RAMDISK" ] || "$OUT/usr/gen_init_cpio" "$OUT/lt02/ramdisk.list" | gzip -9 -n > "$OUT/lt02/ramdisk.cpio.gz"
 fi
 
 mkdir -p "$ENTREGA"
@@ -145,7 +163,10 @@ fi
 {
     echo "stage $STAGE, kernel-6.6 $REV, $(date '+%Y-%m-%d %H:%M')"
     echo "zImage $(stat -c%s "$Z") bytes, DTB $d bytes"
-    if [ -n "$RAMDISK" ]; then
+    if [ -n "$NOINIT" ]; then
+        echo "$JANELA"
+        echo "$(find "$OUT" -name '*.ko' | wc -l) modules, no init: the postmarketOS initramfs comes in the boot.img"
+    elif [ -n "$RAMDISK" ]; then
         printf 'kernel image ends at 0x%08x, init-%s in ramdisk.cpio.gz (%s bytes) for the boot.img\n' \
             "$END" "$STAGE" "$(stat -c%s "$OUT/lt02/ramdisk.cpio.gz")"
     elif [ -n "$INIT" ]; then
