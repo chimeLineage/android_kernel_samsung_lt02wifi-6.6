@@ -57,6 +57,8 @@ static int __init early_initrdmem(char *p)
 	start = memparse(p, &endp);
 	if (*endp == ',') {
 		size = memparse(endp + 1, NULL);
+		if (CONFIG_CMDLINE_INITRD_SIZE[0])
+			size = memparse(CONFIG_CMDLINE_INITRD_SIZE, NULL);
 
 		phys_initrd_start = start;
 		phys_initrd_size = size;
