@@ -413,6 +413,14 @@
 		touchscreen-size-x = <600>;
 		touchscreen-size-y = <1024>;
 		/*
+		 * The controller reports the tablet held upright (x across the
+		 * 600 side, y down the 1024 side), while the panel scans 1024x600
+		 * lying (rotation = <270> on &lcd). Userspace turns the touch with
+		 * the panel orientation, so report the panel's own axes.
+		 */
+		touchscreen-inverted-x;
+		touchscreen-swapped-x-y;
+		/*
 		 * The vendor's six buttons (BUTTON_MAPPING_KEY, bt532_ts.c):
 		 * menu and back, each between sense channels it reports as
 		 * KEY_DUMMY_*, which nothing reads
