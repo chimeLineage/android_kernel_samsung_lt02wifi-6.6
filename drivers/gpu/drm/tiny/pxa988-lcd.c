@@ -43,6 +43,7 @@
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
+#include <drm/drm_fbdev_dma.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_dma_helper.h>
@@ -466,7 +467,16 @@ static int pxa988_lcd_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, ret, "simpledrm handover failed\n");
 
 	platform_set_drvdata(pdev, drm);
-	return drm_dev_register(drm, 0);
+	ret = drm_dev_register(drm, 0);
+	if (ret)
+		return ret;
+	/*
+	 * The console moves from simpledrm's framebuffer, gone with the handover,
+	 * to one of ours; without it fbcon falls back to the dummy console and the
+	 * screen keeps the last frame simpledrm drew
+	 */
+	drm_fbdev_dma_setup(drm, 32);
+	return 0;
 }
 
 static int pxa988_lcd_remove(struct platform_device *pdev)
