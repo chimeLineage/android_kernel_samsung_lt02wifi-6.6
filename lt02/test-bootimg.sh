@@ -5,9 +5,10 @@
 # reference, carries the zImage with the DTB appended and an empty ramdisk, that
 # EXTRA_BOOTARGS land in the appended DTB (the Sbl ignores the boot.img command
 # line) and the DTB stays untouched without them, and that both TWRP zips write
-# the right boot.img to the KERNEL partition behind the device assert. RAMDISK,
+# the right boot.img to the KERNEL partition behind the device assert; a stage
+# dir with ramdisk.cpio.gz gets that ramdisk instead of the empty one. RAMDISK,
 # which no stage uses any more, is refused. Mutants of the script (DTB not
-# appended, 4096 byte pages, extra arguments dropped) fail.
+# appended, 4096 byte pages, extra arguments dropped, ramdisk.cpio.gz ignored) fail.
 # usage: lt02/test-bootimg.sh
 set -u
 K=$(cd "$(dirname "$0")/.." && pwd)
@@ -98,6 +99,31 @@ if roda "$K/lt02/bootimg.sh" nohlt && out=$(confere "$BASE nohlt"); then
 else
     falha "EXTRA_BOOTARGS: $(cat "$T/saida") ${out:-}"
 fi
+
+# The stage's own ramdisk (P1, postmarketOS): it goes into the boot.img as it is
+rd_confere() {  # prints the failures, exit 0 when the boot.img ramdisk is $E/ramdisk.cpio.gz
+    python3 -I - "$E" <<'PY'
+import struct, sys
+e = sys.argv[1]
+img = open(f'{e}/boot.img', 'rb').read()
+ks, ka, rs, ra, ss, sa, ta, pg = struct.unpack('<8I', img[8:40])
+roff = pg + (ks + pg - 1) // pg * pg
+ok = img[roff:roff + rs] == open(f'{e}/ramdisk.cpio.gz', 'rb').read()
+print('' if ok else 'o ramdisk do boot.img nao e o ramdisk.cpio.gz da etapa'); sys.exit(0 if ok else 1)
+PY
+}
+python3 -I -c 'import gzip, sys; open(sys.argv[1], "wb").write(gzip.compress(b"070701" + b"x" * 5000, mtime=0))' \
+    "$E/ramdisk.cpio.gz"
+if roda "$K/lt02/bootimg.sh" && out=$(rd_confere); then
+    grep -q 'ramdisk.cpio.gz (' "$T/saida" && ok "ramdisk.cpio.gz da etapa vai pro boot.img" \
+        || falha "ramdisk.cpio.gz: a saida nao diz qual ramdisk: $(tail -1 "$T/saida")"
+else
+    falha "ramdisk.cpio.gz: $(cat "$T/saida") ${out:-}"
+fi
+sed 's|if \[ -f "$E/ramdisk.cpio.gz" \]; then|if false; then|' "$K/lt02/bootimg.sh" > "$T/m4.sh"
+roda "$T/m4.sh"; rd_confere > /dev/null && falha "mutante que ignora o ramdisk.cpio.gz passou" \
+    || ok "mutante que ignora o ramdisk.cpio.gz pego"
+rm -f "$E/ramdisk.cpio.gz"
 
 # Mutantes
 sed 's|cat "$E/zImage" "$E/appended.dtb" > "$E/zImage-dtb"|cp "$E/zImage" "$E/zImage-dtb"|' "$K/lt02/bootimg.sh" > "$T/m1.sh"

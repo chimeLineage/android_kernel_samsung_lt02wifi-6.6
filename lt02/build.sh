@@ -10,7 +10,14 @@
 # means nothing to the kernel.
 # Run it inside machine-lock.
 #
-# usage: lt02/build.sh [stage]        stage: m1 (default), m2, d1..d8, u1
+# A stage listed in RAMDISK_STAGES keeps its init out of the kernel: it goes, with
+# a 4 MiB filler and /p1-end after it, into ramdisk.cpio.gz for the boot.img
+# (lt02/bootimg.sh), the way postmarketOS boots. The Sbl loads the whole ramdisk
+# at 0x01100000 but passes "initrd=0x01100000,1m", so the fragment sets
+# CONFIG_CMDLINE_INITRD_SIZE, and the decompressed kernel has to end below the
+# window.
+#
+# usage: lt02/build.sh [stage]        stage: m1 (default), m2, d1..d8, u1, p1
 # env:   OUT      build dir   (default ../kernel-6.6-out/<stage>)
 #        ENTREGA  output dir  (default ~/Arquivo/Android/lt02wifi/boot66/<stage>-<commit>)
 #        CLANG_DIR            (default the lineage-24 tree's clang-r547379)
@@ -23,6 +30,9 @@ FRAG=$K/lt02/$STAGE.config
 INIT=$K/lt02/initramfs/init-$STAGE.c
 # The Android 10 init of the Lineage 17.1 system image (lt02/ANDROID10.md)
 ROOT_STAGES=" u1 "
+RAMDISK_STAGES=" p1 "
+RAMDISK=
+[[ "$RAMDISK_STAGES" == *" $STAGE "* ]] && RAMDISK=1
 [ -f "$FRAG" ] || { echo "no fragment for stage $STAGE: $FRAG"; exit 2; }
 if [[ "$ROOT_STAGES" == *" $STAGE "* ]]; then
     [ ! -e "$INIT" ] || { echo "stage $STAGE takes /init from the system image, but $INIT exists"; exit 2; }
@@ -71,7 +81,20 @@ dir /proc 0755 0 0
 dir /sys 0755 0 0
 file /init $OUT/lt02/init 0755 0 0
 EOF
-    printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$OUT/lt02/initramfs.list" > "$OUT/lt02/initramfs.config"
+    if [ -n "$RAMDISK" ]; then
+        grep -q '^CONFIG_CMDLINE_INITRD_SIZE="..*"$' "$FRAG" \
+            || { echo "stage $STAGE boots a ramdisk, but $FRAG does not set CONFIG_CMDLINE_INITRD_SIZE"; exit 2; }
+        # the init goes to the boot.img ramdisk, not into the kernel
+        python3 -c 'import random, sys; sys.stdout.buffer.write(random.Random(1).randbytes(4194304))' \
+            > "$OUT/lt02/p1-filler"
+        echo 4194304 > "$OUT/lt02/p1-end"
+        { cat "$OUT/lt02/initramfs.list"
+          echo "file /p1-filler $OUT/lt02/p1-filler 0644 0 0"
+          echo "file /p1-end $OUT/lt02/p1-end 0644 0 0"; } > "$OUT/lt02/ramdisk.list"
+        : > "$OUT/lt02/initramfs.config"
+    else
+        printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$OUT/lt02/initramfs.list" > "$OUT/lt02/initramfs.config"
+    fi
 else
     # no initrd support, so no INITRAMFS_SOURCE to set
     : > "$OUT/lt02/initramfs.config"
@@ -95,6 +118,15 @@ D=$OUT/arch/arm/boot/dts/marvell/$DTB
 d=$(stat -c%s "$D")
 [ "$d" -le "$DTB_MAX" ] || { echo "DTB has $d bytes, the kexec layout allows $DTB_MAX"; exit 1; }
 END=$((0x$(awk '$3 == "_end" { print $1 }' "$OUT/System.map") - PAGE_OFFSET))
+if [ -n "$RAMDISK" ]; then
+    # The decompressor moves the zImage past the end of the decompressed image
+    # when they overlap; image, that copy and the DTB have to end before the
+    # ramdisk window, or they overwrite the ramdisk (23/10, lt02/ANDROID10.md)
+    TOPO=$((END + $(stat -c%s "$Z") + d))
+    [ "$TOPO" -lt $((0x01100000)) ] \
+        || { printf 'kernel, zImage copy and DTB end at 0x%08x, inside the ramdisk window at 0x01100000\n' "$TOPO"; exit 1; }
+    "$OUT/usr/gen_init_cpio" "$OUT/lt02/ramdisk.list" | gzip -9 -n > "$OUT/lt02/ramdisk.cpio.gz"
+fi
 
 mkdir -p "$ENTREGA"
 cp "$Z" "$ENTREGA/zImage"
@@ -105,11 +137,18 @@ if [ -n "$INIT" ]; then
     cp "$OUT/lt02/init" "$ENTREGA/init-$STAGE"
     FILES+=("init-$STAGE")
 fi
+if [ -n "$RAMDISK" ]; then
+    cp "$OUT/lt02/ramdisk.cpio.gz" "$ENTREGA/ramdisk.cpio.gz"
+    FILES+=(ramdisk.cpio.gz)
+fi
 (cd "$ENTREGA" && sha256sum "${FILES[@]}" > SHA256SUMS)
 {
     echo "stage $STAGE, kernel-6.6 $REV, $(date '+%Y-%m-%d %H:%M')"
     echo "zImage $(stat -c%s "$Z") bytes, DTB $d bytes"
-    if [ -n "$INIT" ]; then
+    if [ -n "$RAMDISK" ]; then
+        printf 'kernel image ends at 0x%08x, init-%s in ramdisk.cpio.gz (%s bytes) for the boot.img\n' \
+            "$END" "$STAGE" "$(stat -c%s "$OUT/lt02/ramdisk.cpio.gz")"
+    elif [ -n "$INIT" ]; then
         printf 'kernel image ends at 0x%08x, init-%s built in\n' "$END" "$STAGE"
     else
         printf 'kernel image ends at 0x%08x, no initramfs: /init from the system image (lt02/tools/pack-u1.sh)\n' \

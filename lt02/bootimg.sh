@@ -7,21 +7,23 @@
 #                  into /chosen/bootargs of this copy of the DTB instead
 #   boot.img       Android boot image v0 with the load addresses and page size
 #                  read from the Lineage 17.1 boot.img the Sbl boots (BOOT171),
-#                  an empty ramdisk, and, for whoever reads the header, the final
+#                  the stage's ramdisk.cpio.gz or an empty one, and, for whoever reads the header, the final
 #                  bootargs as command line. At most the size of the KERNEL partition
 #   <stage>.zip    TWRP zip that writes boot.img to the KERNEL partition
 #   volta-17.1.zip TWRP zip that writes BOOT171 back
 # and appends them to SHA256SUMS.
 #
 # The ramdisk: whatever the header says, the Sbl leaves it at 0x01100000 and
-# passes "initrd=0x01100000,1m" (boot66/dump-20261020-1224/atags.bin). No 6.6
-# stage reads it: the bring-up stages carry their init in a built-in initramfs,
-# and U1 mounts the 17.1 system image as root with initrd support off
-# (lt02/tools/pack-u1.sh). So the boot.img gets an empty archive.
+# passes "initrd=0x01100000,1m" (boot66/dump-20261020-1224/atags.bin). The
+# bring-up stages carry their init in a built-in initramfs, and U1 mounts the
+# 17.1 system image as root with initrd support off (lt02/tools/pack-u1.sh): their
+# boot.img gets an empty archive. A stage that boots from the ramdisk, as
+# postmarketOS does (P1), leaves ramdisk.cpio.gz in its dir (lt02/build.sh) and
+# sets CONFIG_CMDLINE_INITRD_SIZE, since the Sbl loads all of it but says 1m.
 #
 # usage: lt02/bootimg.sh <stage output dir>   (the ENTREGA of lt02/build.sh)
-# env:   BOOT171    17.1 boot.img     (default boot17/b13/boot.img)
-#        ZIP171     17.1 zip, for the TWRP update-binary (default boot17/b13/lineage-17.1-b13.zip)
+# env:   ZIP171     17.1 zip, for the TWRP update-binary (default the enxuto build of 25/10 in builds/)
+#        BOOT171    17.1 boot.img     (default the one inside ZIP171, extracted to the stage dir)
 #        MKBOOTIMG  mkbootimg.py      (default the 17.1 tree's system/core/mkbootimg)
 #        DTC        dtc               (default the lineage-24 tree's prebuilt)
 #        EXTRA_BOOTARGS  appended to the DT bootargs (an experiment without a rebuild)
@@ -29,8 +31,11 @@ set -euo pipefail
 K=$(cd "$(dirname "$0")/.." && pwd)
 E=${1:?usage: lt02/bootimg.sh <stage output dir>}
 L=$HOME/Arquivo/Android/lt02wifi
-BOOT171=${BOOT171:-$L/boot17/b13/boot.img}
-ZIP171=${ZIP171:-$L/boot17/b13/lineage-17.1-b13.zip}
+ZIP171=${ZIP171:-$L/builds/lineage-17.1-20261025-lt02wifi-enxuto.zip}
+if [ -z "${BOOT171:-}" ]; then
+    BOOT171=$E/boot-17.1.img
+    [ -f "$ZIP171" ] && unzip -p "$ZIP171" boot.img > "$BOOT171"
+fi
 MKBOOTIMG=${MKBOOTIMG:-$L/src/lineage-17.1/system/core/mkbootimg/mkbootimg.py}
 DTC=${DTC:-$HOME/BuildDir/lineage-24/prebuilts/misc/linux-x86/dtc/dtc}
 EXTRA_BOOTARGS=${EXTRA_BOOTARGS:-}
@@ -88,6 +93,11 @@ rec += b'\0' * (-len(rec) % 512)
 open(f'{out}/ramdisk-empty.cpio.gz', 'wb').write(gzip.compress(rec, mtime=0))
 PY
 RD=$E/ramdisk-empty.cpio.gz
+RDNOTE="empty ramdisk"
+if [ -f "$E/ramdisk.cpio.gz" ]; then
+    RD=$E/ramdisk.cpio.gz
+    RDNOTE="ramdisk.cpio.gz ($(stat -c%s "$RD") bytes)"
+fi
 mapfile -t ARGS < "$E/bootimg.args"
 python3 -I "$MKBOOTIMG" --kernel "$E/zImage-dtb" --ramdisk "$RD" \
     "${ARGS[@]}" --cmdline "$BOOTARGS" -o "$E/boot.img"
@@ -120,5 +130,7 @@ pack(f'{out}/{stage}.zip', f'SM-T210: {stage}, kernel 6.6, no boot', f'{out}/boo
 pack(f'{out}/volta-17.1.zip', 'SM-T210: boot do Lineage 17.1 de volta', boot171)
 PY
 
-(cd "$E" && sha256sum zImage-dtb $(basename "$RD") boot.img "$STAGE.zip" volta-17.1.zip >> SHA256SUMS)
-echo "== $E: boot.img $b bytes, empty ramdisk, bootargs \"$BOOTARGS\", $STAGE.zip, volta-17.1.zip"
+# ramdisk.cpio.gz is in SHA256SUMS already (lt02/build.sh)
+(cd "$E" && sha256sum zImage-dtb $([ "$RD" = "$E/ramdisk.cpio.gz" ] || basename "$RD") boot.img "$STAGE.zip" \
+    volta-17.1.zip >> SHA256SUMS)
+echo "== $E: boot.img $b bytes, $RDNOTE, bootargs \"$BOOTARGS\", $STAGE.zip, volta-17.1.zip"
