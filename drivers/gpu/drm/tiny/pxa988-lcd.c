@@ -50,6 +50,7 @@
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_managed.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_panel.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_simple_kms_helper.h>
 #include <drm/drm_vblank.h>
@@ -388,6 +389,7 @@ static int pxa988_lcd_read_mode(struct pxa988_lcd *lcd, int irq)
 static int pxa988_lcd_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	enum drm_panel_orientation orientation;
 	struct pxa988_lcd *lcd;
 	struct drm_device *drm;
 	struct resource *res;
@@ -448,6 +450,13 @@ static int pxa988_lcd_probe(struct platform_device *pdev)
 	drm_connector_helper_add(&lcd->connector, &pxa988_lcd_connector_helper_funcs);
 	ret = drm_connector_init(drm, &lcd->connector, &pxa988_lcd_connector_funcs,
 				 DRM_MODE_CONNECTOR_DSI);
+	if (ret)
+		return ret;
+	/* How the panel sits in the device, for the console and the compositors */
+	ret = of_drm_get_panel_orientation(dev->of_node, &orientation);
+	if (ret)
+		return dev_err_probe(dev, ret, "invalid rotation\n");
+	ret = drm_connector_set_panel_orientation(&lcd->connector, orientation);
 	if (ret)
 		return ret;
 	ret = drm_simple_display_pipe_init(drm, &lcd->pipe, &pxa988_lcd_pipe_funcs,
