@@ -558,6 +558,7 @@ struct pxa988_cpu_clk {
 	void __iomem *mpmu;
 	void __iomem *apmu;
 	void __iomem *ciu;
+	unsigned long rate;	/* the last rate the status registers gave */
 };
 
 #define to_pxa988_cpu_clk(_hw) container_of(_hw, struct pxa988_cpu_clk, hw)
@@ -653,11 +654,18 @@ static unsigned long pxa988_cpu_recalc_rate(struct clk_hw *hw, unsigned long par
 	u32 ccsr = 0;
 
 	op = pxa988_cpu_cur_op(c, &ccsr);
-	if (op)
-		return op->rate;
-	pr_err("pxa988-clk: cpu: source %u with APMU_CCSR 0x%08x is none of the operating points\n",
-	       pxa988_cpu_cur_sel(c), ccsr);
-	return 0;
+	if (op) {
+		c->rate = op->rate;
+		return c->rate;
+	}
+	/*
+	 * Without the lock, or at a point outside the table, the last rate read
+	 * stands: 0 would reach the TWD through its rate notifier, and
+	 * clockevents_config() divides by it
+	 */
+	pr_err("pxa988-clk: cpu: source %u with APMU_CCSR 0x%08x is none of the operating points, keeping %lu Hz\n",
+	       pxa988_cpu_cur_sel(c), ccsr, c->rate);
+	return c->rate;
 }
 
 /* The fastest usable point at or below the rate asked, else the slowest */
